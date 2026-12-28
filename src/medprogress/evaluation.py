@@ -118,28 +118,28 @@ def benchmark_modalities(
             "n_test_examples": metrics["n_test_examples"],
         })
         predictions[group] = pred
-    if kind == "random_forest":
-        persistence_pred = test["current_stage"].astype(int).to_numpy()
-        persistence = classification_metrics(y_test, persistence_pred)
-        rows.append({
-            "model": "Persistence baseline",
-            "feature_group": "Current stage only",
-            "accuracy": persistence["accuracy"],
-            "macro_f1": persistence["macro_f1"],
-            "n_test_examples": persistence["n_test_examples"],
-        })
-        predictions["Current stage only"] = persistence_pred
-        majority_stage = int(pd.Series(y_train).mode().iloc[0])
-        majority_pred = np.full(len(y_test), majority_stage, dtype=int)
-        majority = classification_metrics(y_test, majority_pred)
-        rows.append({
-            "model": f"Majority baseline (stage {majority_stage})",
-            "feature_group": "Training majority class",
-            "accuracy": majority["accuracy"],
-            "macro_f1": majority["macro_f1"],
-            "n_test_examples": majority["n_test_examples"],
-        })
-        predictions["Training majority class"] = majority_pred
+    # Persistence and majority baselines are always reported
+    persistence_pred = test["current_stage"].astype(int).to_numpy()
+    persistence = classification_metrics(y_test, persistence_pred)
+    rows.append({
+        "model": "Persistence baseline",
+        "feature_group": "Current stage only",
+        "accuracy": persistence["accuracy"],
+        "macro_f1": persistence["macro_f1"],
+        "n_test_examples": persistence["n_test_examples"],
+    })
+    predictions["Current stage only"] = persistence_pred
+    majority_stage = int(pd.Series(y_train).mode().iloc[0])
+    majority_pred = np.full(len(y_test), majority_stage, dtype=int)
+    majority = classification_metrics(y_test, majority_pred)
+    rows.append({
+        "model": f"Majority baseline (stage {majority_stage})",
+        "feature_group": "Training majority class",
+        "accuracy": majority["accuracy"],
+        "macro_f1": majority["macro_f1"],
+        "n_test_examples": majority["n_test_examples"],
+    })
+    predictions["Training majority class"] = majority_pred
     return pd.DataFrame(rows), predictions
 
 
@@ -164,9 +164,12 @@ class MultimodalFusionNet(nn.Module):
         self.classifier = nn.Linear(32, n_stages)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        image = self.image_encoder(x[:, 0:8])
-        wearable = self.wearable_encoder(x[:, 8:14])
-        clinical = self.clinical_encoder(x[:, 14:22])
+        n_image = len(IMAGE_COLS)
+        n_wearable = len(WEARABLE_COLS)
+        n_clinical = len(CLINICAL_COLS) + len(MISSING_COLS)
+        image = self.image_encoder(x[:, :n_image])
+        wearable = self.wearable_encoder(x[:, n_image:n_image + n_wearable])
+        clinical = self.clinical_encoder(x[:, n_image + n_wearable:n_image + n_wearable + n_clinical])
         fused = self.fusion(torch.cat([image, wearable, clinical], dim=1))
         return self.classifier(fused)
 
@@ -293,12 +296,17 @@ def subgroup_metrics(test: pd.DataFrame, predictions: np.ndarray, train: pd.Data
     age_train = pd.to_numeric(train["age_scaled"], errors="coerce")
     age_test = pd.to_numeric(test["age_scaled"], errors="coerce")
     sex_test = pd.to_numeric(test["sex_binary"], errors="coerce")
-    if age_train.notna().any():
+    if age_train.notna().any() and age_test.notna().any():
         threshold = float(age_train.median())
         age_label = f"Age <= training median ({threshold * 100:.1f} years)"
         age_label_high = f"Age > training median ({threshold * 100:.1f} years)"
         age_low_mask = (age_test <= threshold).fillna(False).to_numpy(dtype=bool)
         age_high_mask = (age_test > threshold).fillna(False).to_numpy(dtype=bool)
+    elif age_train.notna().any():
+        age_label = "Age <= training median (test age unavailable)"
+        age_label_high = "Age > training median (test age unavailable)"
+        age_low_mask = np.zeros(len(test), dtype=bool)
+        age_high_mask = np.zeros(len(test), dtype=bool)
     else:
         age_label = "Age <= training median (unavailable)"
         age_label_high = "Age > training median (unavailable)"

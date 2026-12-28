@@ -549,6 +549,8 @@ splits = result["splits"]
 
 
 benchmarks = result["benchmarks"]
+if result.get("data_mode") == "simple_numbers":
+    benchmarks = benchmarks[benchmarks["feature_group"].isin(["Current stage only", "Training majority class"])].copy()
 settings = st.session_state.get("experiment_settings", {})
 
 c1, c2, c3, c4 = st.columns(4)

@@ -5,6 +5,8 @@
 ### Changed
 - Split the Streamlit dashboard into `src/medprogress/ui.py` and `src/medprogress/ui_results.py`.
 - Extended the missing-modality stress test to Random Forest, Logistic Regression, and the neural model.
+- Redesigned the neural fusion model with larger residual encoders, class weights, a cosine scheduler, and early stopping.
+- Added an external-validation CLI for prepared longitudinal CSVs.
 - Relaxed `torch` version pin from `==2.7.1+cpu` to `>=2.3.0,<3`.
 - Relaxed `streamlit` pin from `==1.66.1` to `>=1.30,<2`.
 - `benchmark_modalities` now reports persistence and majority baselines for both Random Forest and Logistic Regression.

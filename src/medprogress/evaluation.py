@@ -143,24 +143,45 @@ def benchmark_modalities(
     return pd.DataFrame(rows), predictions
 
 
+class _ResidualBlock(nn.Module):
+    def __init__(self, width: int, dropout: float = 0.15):
+        super().__init__()
+        self.block = nn.Sequential(
+            nn.Linear(width, width),
+            nn.BatchNorm1d(width),
+            nn.ReLU(),
+            nn.Dropout(dropout),
+            nn.Linear(width, width),
+            nn.BatchNorm1d(width),
+        )
+        self.activation = nn.ReLU()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.activation(x + self.block(x))
+
+
 class MultimodalFusionNet(nn.Module):
-    """Separate MLP encoders for image, wearable and clinical feature groups."""
+    """A stronger tabular fusion network with residual blocks."""
     def __init__(self, n_stages: int = 4):
         super().__init__()
         self.image_encoder = nn.Sequential(
-            nn.Linear(len(IMAGE_COLS), 32), nn.ReLU(), nn.Dropout(0.10),
-            nn.Linear(32, 16), nn.ReLU(),
+            nn.Linear(len(IMAGE_COLS), 64), nn.BatchNorm1d(64), nn.ReLU(), nn.Dropout(0.15),
+            nn.Linear(64, 32), nn.BatchNorm1d(32), nn.ReLU(),
         )
         self.wearable_encoder = nn.Sequential(
-            nn.Linear(len(WEARABLE_COLS), 24), nn.ReLU(), nn.Dropout(0.10),
-            nn.Linear(24, 16), nn.ReLU(),
+            nn.Linear(len(WEARABLE_COLS), 48), nn.BatchNorm1d(48), nn.ReLU(), nn.Dropout(0.15),
+            nn.Linear(48, 32), nn.BatchNorm1d(32), nn.ReLU(),
         )
         clinical_size = len(CLINICAL_COLS) + len(MISSING_COLS)
         self.clinical_encoder = nn.Sequential(
-            nn.Linear(clinical_size, 32), nn.ReLU(), nn.Dropout(0.10),
-            nn.Linear(32, 16), nn.ReLU(),
+            nn.Linear(clinical_size, 64), nn.BatchNorm1d(64), nn.ReLU(), nn.Dropout(0.15),
+            nn.Linear(64, 32), nn.BatchNorm1d(32), nn.ReLU(),
         )
-        self.fusion = nn.Sequential(nn.Linear(48, 32), nn.ReLU(), nn.Dropout(0.15))
+        self.fusion = nn.Sequential(
+            nn.Linear(96, 64), nn.BatchNorm1d(64), nn.ReLU(), nn.Dropout(0.20),
+            _ResidualBlock(64, dropout=0.15),
+            nn.Linear(64, 32), nn.BatchNorm1d(32), nn.ReLU(),
+        )
         self.classifier = nn.Linear(32, n_stages)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -200,10 +221,8 @@ def _fit_neural_model(
     y_val = np.array(validation[TARGET_COL].to_numpy(dtype=np.int64), dtype=np.int64, copy=True)
 
     model = MultimodalFusionNet()
-    optimizer = torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-4)
-    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
-        optimizer, mode="max", factor=0.5, patience=2
-    )
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-3)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs))
     class_counts = np.bincount(y_train, minlength=4).astype(np.float64)
     class_weights = np.where(
         class_counts > 0,
@@ -216,7 +235,7 @@ def _fit_neural_model(
     best_f1 = -1.0
     best_state = copy.deepcopy(model.state_dict())
     history: list[dict] = []
-    patience = 5
+    patience = 8
     epochs_without_improvement = 0
 
     for epoch in range(epochs):
@@ -247,7 +266,7 @@ def _fit_neural_model(
             epochs_without_improvement = 0
         else:
             epochs_without_improvement += 1
-        scheduler.step(val_metrics["macro_f1"])
+        scheduler.step()
         if epochs_without_improvement >= patience:
             break
 

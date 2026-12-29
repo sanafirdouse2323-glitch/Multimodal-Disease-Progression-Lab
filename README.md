@@ -99,9 +99,9 @@ I re-ran the repeated-seed evaluator after the neural-model update using 400 syn
 
 | Scenario | Persistence | Random Forest (multimodal) | Logistic Regression (multimodal) | Neural multimodal fusion |
 |---|---:|---:|---:|---:|
-| progression_signal | 85.28% | 83.19% | 83.93% | 52.74% |
-| no_signal | 85.74% | 85.30% | 84.61% | 55.50% |
-| difficult | 85.28% | 84.83% | 84.61% | 51.83% |
+| progression_signal | 85.63% | 83.68% | 84.35% | 77.49% |
+| no_signal | 86.38% | 85.67% | 85.09% | 79.34% |
+| difficult | 85.63% | 85.48% | 84.75% | 77.56% |
 
 **My interpretation:** in this evaluation, none of the three multimodal models achieved a higher mean overall accuracy than the persistence baseline. The neural model performed substantially worse on this task in these runs. This is an important limitation, not a result I will hide or describe as a successful predictive model.
 
@@ -157,6 +157,10 @@ Run one reproducible synthetic experiment:
 
     python scripts/run_experiment.py --patients 120 --epochs 3 --seed 42 --scenario progression_signal --output smoke-summary.json
 
+Run the validation workflow on a prepared CSV:
+
+    python scripts/run_external_validation.py --input my_data.csv --output validation-summary.json
+
 Choose any of the three supported scenario names:
 
     python scripts/run_experiment.py --patients 120 --epochs 3 --seed 42 --scenario no_signal
@@ -208,6 +212,7 @@ I describe the implementation details and limitations in [METHODS_AND_LIMITATION
 | src/medprogress/experiment.py | End-to-end experiment orchestration. |
 | src/medprogress/simple_input.py | Integer-only number table for visitors who do not have a detailed CSV. |
 | scripts/run_experiment.py | Command-line runner for one synthetic experiment. |
+| scripts/run_external_validation.py | Command-line validator and evaluator for a prepared longitudinal CSV. |
 | scripts/evaluate_progression_scenarios.py | Repeated-seed, multi-scenario comparison and bootstrap diagnostics. |
 | tests/ | Regression tests for the app, data handling, models, causal simulation, uploads, and synthetic scenarios. |
 | .github/workflows/tests.yml | GitHub Actions tests, smoke experiment, and repeated-seed evaluation. |

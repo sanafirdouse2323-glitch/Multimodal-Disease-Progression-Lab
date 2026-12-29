@@ -240,6 +240,10 @@ def render_results(result, settings, splits, benchmarks):
             )
         else:
             causal = result["causal"]
+            st.info(
+                "This practice simulation uses its own synthetic dataset. "
+                "It does not use your uploaded or entered progression data."
+            )
             st.write(
                 "I use a separate artificial dataset in this tab. The example includes a known effect so I can compare different estimates. "
                 "I do not calculate these estimates from the visit numbers or spreadsheet you supplied."

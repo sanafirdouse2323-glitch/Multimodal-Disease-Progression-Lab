@@ -129,7 +129,11 @@ def run_experiment(
         fairness = subgroup_metrics(splits.test, neural_predictions, splits.train)
         _, causal = simulate_treatment_effect(seed=seed)
     return {
-        "data_mode": "synthetic" if is_synthetic else "uploaded_csv",
+        "data_mode": (
+            "simple_numbers"
+            if simple_numbers
+            else ("synthetic" if is_synthetic else "uploaded_csv")
+        ),
         "synthetic_scenario": scenario if is_synthetic else None,
         "cohort": cohort,
         "examples": examples,

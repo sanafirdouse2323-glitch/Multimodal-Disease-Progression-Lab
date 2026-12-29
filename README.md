@@ -99,9 +99,9 @@ I re-ran the repeated-seed evaluator after the neural-model update using 400 syn
 
 | Scenario | Persistence | Random Forest (multimodal) | Logistic Regression (multimodal) | Neural multimodal fusion |
 |---|---:|---:|---:|---:|
-| progression_signal | 85.63% | 83.68% | 84.35% | 77.49% |
-| no_signal | 86.38% | 85.67% | 85.09% | 79.34% |
-| difficult | 85.63% | 85.48% | 84.75% | 77.56% |
+| progression_signal | 85.28% | 83.19% | 83.93% | 64.93% |
+| no_signal | 85.74% | 85.30% | 84.61% | 72.67% |
+| difficult | 85.28% | 84.83% | 84.61% | 66.13% |
 
 **My interpretation:** in this evaluation, none of the three multimodal models achieved a higher mean overall accuracy than the persistence baseline. The neural model performed substantially worse on this task in these runs. This is an important limitation, not a result I will hide or describe as a successful predictive model.
 

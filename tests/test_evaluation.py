@@ -1,11 +1,12 @@
 import numpy as np
 import torch
 
-from medprogress.data import FEATURE_COLS, IMAGE_COLS, create_forecast_examples, make_synthetic_cohort, split_by_patient
+from medprogress.data import FEATURE_COLS, IMAGE_COLS, TARGET_COL, create_forecast_examples, make_synthetic_cohort, split_by_patient
 from medprogress.evaluation import (
     MultimodalFusionNet,
     Preprocessor,
     benchmark_modalities,
+    evaluate_missingness_stress,
     mask_test_modalities,
     subgroup_metrics,
     train_neural_fusion,
@@ -66,3 +67,32 @@ def test_classical_benchmarks_and_neural_training_run_end_to_end():
     assert len(history) == 2
     subgroup = subgroup_metrics(splits.test, neural_pred, splits.train)
     assert len(subgroup) == 4
+
+
+def test_missingness_stress_runs_without_mutating_inputs():
+    splits = _splits(90, 6)
+    original = splits.test.copy(deep=True)
+    stress = evaluate_missingness_stress(
+        splits.train, splits.test, probabilities=(0.0, 0.25, 0.5), seed=6
+    )
+    assert list(stress.columns) == [
+        "additional_test_time_modality_dropout",
+        "accuracy",
+        "macro_f1",
+        "n_test_examples",
+    ]
+    assert len(stress) == 3
+    assert stress["additional_test_time_modality_dropout"].tolist() == [0.0, 0.25, 0.5]
+    assert np.isfinite(stress[["accuracy", "macro_f1"]].to_numpy()).all()
+    assert splits.test.equals(original)
+
+
+def test_subgroup_metrics_handles_missing_test_age():
+    splits = _splits(90, 6)
+    neural_pred = np.full(len(splits.test), int(splits.test[TARGET_COL].mode().iloc[0]))
+    test_without_age = splits.test.copy(deep=True)
+    test_without_age["age_scaled"] = np.nan
+    subgroup = subgroup_metrics(test_without_age, neural_pred, splits.train)
+    age_rows = subgroup[subgroup["subgroup"].str.contains("test age unavailable")]
+    assert len(age_rows) == 2
+    assert (age_rows["n"] == 0).all()

@@ -91,3 +91,21 @@ def test_simple_table_rejects_nonpositive_and_duplicate_person_identifiers():
     table.loc[1, PERSON_COLUMN] = table.loc[0, PERSON_COLUMN]
     with pytest.raises(ValueError, match="appear only once"):
         simple_table_to_cohort(table)
+
+
+def test_simple_numbers_run_skips_feature_models():
+    import numpy as np
+
+    from medprogress.experiment import run_experiment
+
+    table = make_simple_stage_table()
+    cohort = simple_table_to_cohort(table)
+    result = run_experiment(seed=7, epochs=1, cohort=cohort, simple_numbers=True)
+
+    assert set(result["benchmarks"]["feature_group"]) == {
+        "Current stage only",
+        "Training majority class",
+    }
+    assert len(result["training_history"]) == 0
+    assert result["neural_metrics"]["n_test_examples"] > 0
+    assert np.isnan(result["neural_metrics"]["macro_f1"])

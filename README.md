@@ -95,13 +95,13 @@ I also report exact next-stage accuracy on test windows where the stage actually
 
 ## What the current synthetic evaluation shows
 
-I ran the repeated-seed evaluator in GitHub Actions run 43 using 400 synthetic participants per run, 10 seeds per scenario, 5 neural training epochs, and 500 patient-bootstrap replicates for each model/run comparison. The following are the mean **overall accuracy** values reported by that run:
+I re-ran the repeated-seed evaluator after the neural-model update using 400 synthetic participants per run, 10 seeds per scenario, 5 neural training epochs, and 500 patient-bootstrap replicates for each model/run comparison. The following are the mean **overall accuracy** values reported by that run:
 
 | Scenario | Persistence | Random Forest (multimodal) | Logistic Regression (multimodal) | Neural multimodal fusion |
 |---|---:|---:|---:|---:|
-| progression_signal | 85.28% | 83.19% | 83.93% | 54.56% |
-| no_signal | 85.74% | 85.30% | 84.61% | 54.41% |
-| difficult | 85.28% | 84.83% | 84.61% | 56.82% |
+| progression_signal | 85.28% | 83.19% | 83.93% | 52.74% |
+| no_signal | 85.74% | 85.30% | 84.61% | 55.50% |
+| difficult | 85.28% | 84.83% | 84.61% | 51.83% |
 
 **My interpretation:** in this evaluation, none of the three multimodal models achieved a higher mean overall accuracy than the persistence baseline. The neural model performed substantially worse on this task in these runs. This is an important limitation, not a result I will hide or describe as a successful predictive model.
 

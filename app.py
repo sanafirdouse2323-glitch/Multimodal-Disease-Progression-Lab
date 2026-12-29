@@ -509,6 +509,7 @@ if run_clicked:
                     seed=int(seed),
                     epochs=int(epochs),
                     cohort=run_cohort,
+                    simple_numbers=(data_source == "Simple numbers" or uploaded_simple),
                 )
                 if data_source == "Simple numbers" or uploaded_simple:
                     experiment_result["data_mode"] = "simple_numbers"

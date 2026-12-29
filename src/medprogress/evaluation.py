@@ -148,17 +148,17 @@ class MultimodalFusionNet(nn.Module):
     def __init__(self, n_stages: int = 4):
         super().__init__()
         self.image_encoder = nn.Sequential(
-            nn.Linear(len(IMAGE_COLS), 24), nn.ReLU(), nn.Dropout(0.10),
-            nn.Linear(24, 16), nn.ReLU(),
+            nn.Linear(len(IMAGE_COLS), 32), nn.ReLU(), nn.Dropout(0.10),
+            nn.Linear(32, 16), nn.ReLU(),
         )
         self.wearable_encoder = nn.Sequential(
-            nn.Linear(len(WEARABLE_COLS), 20), nn.ReLU(), nn.Dropout(0.10),
-            nn.Linear(20, 16), nn.ReLU(),
+            nn.Linear(len(WEARABLE_COLS), 24), nn.ReLU(), nn.Dropout(0.10),
+            nn.Linear(24, 16), nn.ReLU(),
         )
         clinical_size = len(CLINICAL_COLS) + len(MISSING_COLS)
         self.clinical_encoder = nn.Sequential(
-            nn.Linear(clinical_size, 24), nn.ReLU(), nn.Dropout(0.10),
-            nn.Linear(24, 16), nn.ReLU(),
+            nn.Linear(clinical_size, 32), nn.ReLU(), nn.Dropout(0.10),
+            nn.Linear(32, 16), nn.ReLU(),
         )
         self.fusion = nn.Sequential(nn.Linear(48, 32), nn.ReLU(), nn.Dropout(0.15))
         self.classifier = nn.Linear(32, n_stages)
@@ -201,12 +201,19 @@ def train_neural_fusion(
 
     model = MultimodalFusionNet()
     optimizer = torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-4)
-    loss_fn = nn.CrossEntropyLoss()
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+        optimizer, mode="max", factor=0.5, patience=2
+    )
+    class_counts = np.bincount(y_train, minlength=4).astype(np.float64)
+    class_weights = np.where(class_counts > 0, len(y_train) / (4.0 * np.maximum(class_counts, 1.0)), 0.0)
+    loss_fn = nn.CrossEntropyLoss(weight=torch.tensor(class_weights, dtype=torch.float32))
     train_ds = TensorDataset(torch.from_numpy(x_train), torch.from_numpy(y_train))
     loader = DataLoader(train_ds, batch_size=64, shuffle=True)
     best_f1 = -1.0
     best_state = copy.deepcopy(model.state_dict())
     history: list[dict] = []
+    patience = 5
+    epochs_without_improvement = 0
 
     for epoch in range(epochs):
         model.train()
@@ -230,9 +237,15 @@ def train_neural_fusion(
             "validation_accuracy": val_metrics["accuracy"],
             "validation_macro_f1": val_metrics["macro_f1"],
         })
-        if val_metrics["macro_f1"] > best_f1:
+        if val_metrics["macro_f1"] > best_f1 + 1e-6:
             best_f1 = val_metrics["macro_f1"]
             best_state = copy.deepcopy(model.state_dict())
+            epochs_without_improvement = 0
+        else:
+            epochs_without_improvement += 1
+        scheduler.step(val_metrics["macro_f1"])
+        if epochs_without_improvement >= patience:
+            break
 
     model.load_state_dict(best_state)
     model.eval()

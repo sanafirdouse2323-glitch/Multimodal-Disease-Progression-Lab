@@ -19,7 +19,7 @@ The project contains an interactive Streamlit dashboard and a Python experiment 
 
 1. **Multimodal learning:** comparing imaging-related, wearable-style, and clinical/temporal feature groups individually and together.
 2. **Longitudinal progression:** using the measurements from one visit to predict the stage label at the next observed visit.
-3. **Missing-modality analysis:** examining what happens when an imaging or wearable feature group is additionally masked at evaluation time.
+3. **Missing-modality analysis:** examining what happens when an imaging or wearable feature group is additionally masked at evaluation time for fixed Random Forest, Logistic Regression, and neural models.
 4. **Synthetic causal-effect estimation:** comparing simple estimators when the treatment effect and data-generating assumptions are known by construction.
 5. **Descriptive subgroup evaluation:** reporting model metrics for the available age and numeric group-code subgroups.
 

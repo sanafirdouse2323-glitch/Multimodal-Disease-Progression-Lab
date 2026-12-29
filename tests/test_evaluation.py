@@ -76,6 +76,7 @@ def test_missingness_stress_runs_without_mutating_inputs():
         splits.train, splits.test, probabilities=(0.0, 0.25, 0.5), seed=6
     )
     assert list(stress.columns) == [
+        "model",
         "additional_test_time_modality_dropout",
         "accuracy",
         "macro_f1",

@@ -15,6 +15,7 @@ from .evaluation import (
     benchmark_modalities,
     classification_metrics,
     evaluate_missingness_stress,
+    evaluate_neural_missingness_stress,
     subgroup_metrics,
     train_neural_fusion,
 )
@@ -93,6 +94,7 @@ def run_experiment(
         history = pd.DataFrame()
         missingness = pd.DataFrame()
         fairness = pd.DataFrame()
+        causal = None
     else:
         rf_metrics, rf_predictions = benchmark_modalities(
             splits.train, splits.test, kind="random_forest", seed=seed
@@ -114,11 +116,18 @@ def run_experiment(
         }])
         benchmarks = pd.concat([benchmarks, neural_row], ignore_index=True)
 
-        missingness = evaluate_missingness_stress(splits.train, splits.test, seed=seed)
+        missingness = pd.concat(
+            [
+                evaluate_missingness_stress(splits.train, splits.test, seed=seed, model_kind="random_forest"),
+                evaluate_missingness_stress(splits.train, splits.test, seed=seed, model_kind="logistic_regression"),
+                evaluate_neural_missingness_stress(
+                    splits.train, splits.validation, splits.test, epochs=epochs, seed=seed
+                ),
+            ],
+            ignore_index=True,
+        )
         fairness = subgroup_metrics(splits.test, neural_predictions, splits.train)
-
-    _, causal = simulate_treatment_effect(seed=seed)
-
+        _, causal = simulate_treatment_effect(seed=seed)
     return {
         "data_mode": "synthetic" if is_synthetic else "uploaded_csv",
         "synthetic_scenario": scenario if is_synthetic else None,

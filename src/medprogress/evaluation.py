@@ -174,30 +174,30 @@ class MultimodalFusionNet(nn.Module):
         return self.classifier(fused)
 
 
-def train_neural_fusion(
+def _fit_neural_model(
     train: pd.DataFrame,
     validation: pd.DataFrame,
-    test: pd.DataFrame,
-    epochs: int = 20,
-    seed: int = 42,
-) -> tuple[dict[str, Any], np.ndarray, pd.DataFrame]:
-    """Train fusion model; fit preprocessing on train only; select by validation macro-F1."""
-    if epochs < 1:
-        raise ValueError("epochs must be positive")
+    epochs: int,
+    seed: int,
+) -> tuple[MultimodalFusionNet, Preprocessor, pd.DataFrame]:
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.set_num_threads(1)
 
     preprocessor = Preprocessor.fit(train[FEATURE_COLS].to_numpy(dtype=float))
-    # Explicit writable arrays avoid PyTorch warnings when a pandas-backed NumPy
-    # view is read-only on a particular pandas/NumPy version.
-    x_train = np.array(preprocessor.transform(train[FEATURE_COLS].to_numpy(dtype=float)), dtype=np.float32, copy=True)
-    x_val = np.array(preprocessor.transform(validation[FEATURE_COLS].to_numpy(dtype=float)), dtype=np.float32, copy=True)
-    x_test = np.array(preprocessor.transform(test[FEATURE_COLS].to_numpy(dtype=float)), dtype=np.float32, copy=True)
+    x_train = np.array(
+        preprocessor.transform(train[FEATURE_COLS].to_numpy(dtype=float)),
+        dtype=np.float32,
+        copy=True,
+    )
+    x_val = np.array(
+        preprocessor.transform(validation[FEATURE_COLS].to_numpy(dtype=float)),
+        dtype=np.float32,
+        copy=True,
+    )
     y_train = np.array(train[TARGET_COL].to_numpy(dtype=np.int64), dtype=np.int64, copy=True)
     y_val = np.array(validation[TARGET_COL].to_numpy(dtype=np.int64), dtype=np.int64, copy=True)
-    y_test = np.array(test[TARGET_COL].to_numpy(dtype=np.int64), dtype=np.int64, copy=True)
 
     model = MultimodalFusionNet()
     optimizer = torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-4)
@@ -205,7 +205,11 @@ def train_neural_fusion(
         optimizer, mode="max", factor=0.5, patience=2
     )
     class_counts = np.bincount(y_train, minlength=4).astype(np.float64)
-    class_weights = np.where(class_counts > 0, len(y_train) / (4.0 * np.maximum(class_counts, 1.0)), 0.0)
+    class_weights = np.where(
+        class_counts > 0,
+        len(y_train) / (4.0 * np.maximum(class_counts, 1.0)),
+        0.0,
+    )
     loss_fn = nn.CrossEntropyLoss(weight=torch.tensor(class_weights, dtype=torch.float32))
     train_ds = TensorDataset(torch.from_numpy(x_train), torch.from_numpy(y_train))
     loader = DataLoader(train_ds, batch_size=64, shuffle=True)
@@ -248,12 +252,32 @@ def train_neural_fusion(
             break
 
     model.load_state_dict(best_state)
+    return model, preprocessor, pd.DataFrame(history)
+
+
+def train_neural_fusion(
+    train: pd.DataFrame,
+    validation: pd.DataFrame,
+    test: pd.DataFrame,
+    epochs: int = 20,
+    seed: int = 42,
+) -> tuple[dict[str, Any], np.ndarray, pd.DataFrame]:
+    """Train fusion model; fit preprocessing on train only; select by validation macro-F1."""
+    if epochs < 1:
+        raise ValueError("epochs must be positive")
+    model, preprocessor, history = _fit_neural_model(train, validation, epochs, seed)
+    x_test = np.array(
+        preprocessor.transform(test[FEATURE_COLS].to_numpy(dtype=float)),
+        dtype=np.float32,
+        copy=True,
+    )
+    y_test = np.array(test[TARGET_COL].to_numpy(dtype=np.int64), dtype=np.int64, copy=True)
     model.eval()
     with torch.no_grad():
         test_logits = model(torch.from_numpy(x_test))
         predictions = test_logits.argmax(dim=1).cpu().numpy().astype(int)
     metrics = classification_metrics(y_test, predictions)
-    return metrics, predictions, pd.DataFrame(history)
+    return metrics, predictions, history
 
 
 def mask_test_modalities(test: pd.DataFrame, probability: float, seed: int = 42) -> pd.DataFrame:
@@ -282,9 +306,10 @@ def evaluate_missingness_stress(
     test: pd.DataFrame,
     probabilities: tuple[float, ...] = (0.0, 0.10, 0.25, 0.50),
     seed: int = 42,
+    model_kind: str = "random_forest",
 ) -> pd.DataFrame:
-    """Evaluate fixed fused random forest under added inference-time modality dropout."""
-    model = build_classical_model("random_forest", seed=seed)
+    """Evaluate a fixed classical model under added inference-time modality dropout."""
+    model = build_classical_model(model_kind, seed=seed)
     model.fit(train[FEATURE_COLS].astype(float), train[TARGET_COL].astype(int))
     rows: list[dict] = []
     y_test = test[TARGET_COL].astype(int).to_numpy()
@@ -293,6 +318,40 @@ def evaluate_missingness_stress(
         pred = model.predict(masked[FEATURE_COLS].astype(float))
         metrics = classification_metrics(y_test, pred)
         rows.append({
+            "model": model_kind.replace("_", " ").title(),
+            "additional_test_time_modality_dropout": probability,
+            "accuracy": metrics["accuracy"],
+            "macro_f1": metrics["macro_f1"],
+            "n_test_examples": metrics["n_test_examples"],
+        })
+    return pd.DataFrame(rows)
+
+
+def evaluate_neural_missingness_stress(
+    train: pd.DataFrame,
+    validation: pd.DataFrame,
+    test: pd.DataFrame,
+    probabilities: tuple[float, ...] = (0.0, 0.10, 0.25, 0.50),
+    epochs: int = 20,
+    seed: int = 42,
+) -> pd.DataFrame:
+    """Evaluate the neural fusion model under added inference-time modality dropout."""
+    model, preprocessor, _ = _fit_neural_model(train, validation, epochs, seed)
+    rows: list[dict] = []
+    y_test = test[TARGET_COL].astype(int).to_numpy()
+    for probability in probabilities:
+        masked = mask_test_modalities(test, probability, seed=seed + int(probability * 1000))
+        x = np.array(
+            preprocessor.transform(masked[FEATURE_COLS].to_numpy(dtype=float)),
+            dtype=np.float32,
+            copy=True,
+        )
+        model.eval()
+        with torch.no_grad():
+            pred = model(torch.from_numpy(x)).argmax(dim=1).cpu().numpy().astype(int)
+        metrics = classification_metrics(y_test, pred)
+        rows.append({
+            "model": "Neural multimodal fusion",
             "additional_test_time_modality_dropout": probability,
             "accuracy": metrics["accuracy"],
             "macro_f1": metrics["macro_f1"],
@@ -354,3 +413,4 @@ def subgroup_metrics(test: pd.DataFrame, predictions: np.ndarray, train: pd.Data
             "caution": "Small subgroup; descriptive only" if n < 30 else "Descriptive only; not evidence of fairness",
         })
     return pd.DataFrame(rows)
+

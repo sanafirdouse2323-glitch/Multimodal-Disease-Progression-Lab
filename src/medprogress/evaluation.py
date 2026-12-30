@@ -183,6 +183,9 @@ class MultimodalFusionNet(nn.Module):
             nn.Linear(64, 32), nn.BatchNorm1d(32), nn.ReLU(),
         )
         self.classifier = nn.Linear(32, n_stages)
+        # A small residual skip from the current stage lets the network learn
+        # corrections to the strong persistence baseline instead of re-learning it.
+        self.current_stage_skip = nn.Linear(1, n_stages)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         n_image = len(IMAGE_COLS)
@@ -192,7 +195,9 @@ class MultimodalFusionNet(nn.Module):
         wearable = self.wearable_encoder(x[:, n_image:n_image + n_wearable])
         clinical = self.clinical_encoder(x[:, n_image + n_wearable:n_image + n_wearable + n_clinical])
         fused = self.fusion(torch.cat([image, wearable, clinical], dim=1))
-        return self.classifier(fused)
+        logits = self.classifier(fused)
+        current_stage_index = FEATURE_COLS.index("current_stage_scaled")
+        return logits + self.current_stage_skip(x[:, current_stage_index:current_stage_index + 1])
 
 
 def _fit_neural_model(

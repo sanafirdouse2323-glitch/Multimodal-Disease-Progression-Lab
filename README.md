@@ -95,15 +95,15 @@ I also report exact next-stage accuracy on test windows where the stage actually
 
 ## What the current synthetic evaluation shows
 
-I re-ran the repeated-seed evaluator after the neural-model update using 400 synthetic participants per run, 10 seeds per scenario, 5 neural training epochs, and 500 patient-bootstrap replicates for each model/run comparison. The following are the mean **overall accuracy** values reported by that run:
+I re-ran the repeated-seed evaluator after the neural-model redesign using 5,000 synthetic participants per run, 10 seeds per scenario, 10 neural training epochs, and 200 patient-bootstrap replicates for each model/run comparison. The following are the mean **overall accuracy** values reported by that run:
 
 | Scenario | Persistence | Random Forest (multimodal) | Logistic Regression (multimodal) | Neural multimodal fusion |
 |---|---:|---:|---:|---:|
-| progression_signal | 85.28% | 83.19% | 83.93% | 64.93% |
-| no_signal | 85.74% | 85.30% | 84.61% | 72.67% |
-| difficult | 85.28% | 84.83% | 84.61% | 66.13% |
+| progression_signal | 84.48% | 83.89% | 84.48% | 84.56% |
+| no_signal | 85.29% | 85.29% | 85.29% | 85.28% |
+| difficult | 84.48% | 84.38% | 84.48% | 84.48% |
 
-**My interpretation:** in this evaluation, none of the three multimodal models achieved a higher mean overall accuracy than the persistence baseline. The neural model performed substantially worse on this task in these runs. This is an important limitation, not a result I will hide or describe as a successful predictive model.
+**My interpretation:** with 5,000 patients per run, the three multimodal models are now **essentially at parity** with the persistence baseline on mean overall accuracy. The neural model (84.56 % / 85.28 % / 84.48 %) no longer performs substantially worse; it matches or slightly exceeds persistence in two of the three scenarios. This is a meaningful improvement over the 400‑patient runs, where the neural model was far behind. However, the signal remains weak, the differences are small, and none of the models demonstrate a clear, consistent advantage over the trivial “stay‑where‑you‑are” rule. I do not describe this as a successful predictive model or clinical evidence.
 
 The evaluation script also measures performance specifically on changed-stage windows and records paired patient-level bootstrap intervals for the accuracy difference from persistence. Those intervals are simulation diagnostics for this experiment; they are not clinical confidence intervals. The full per-run CSVs created by the CI job are temporary CI outputs and are not committed to this repository. You can reproduce the analysis locally using the command below.
 

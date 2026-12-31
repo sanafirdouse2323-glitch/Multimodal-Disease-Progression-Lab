@@ -101,7 +101,7 @@ The intervals can differ. The software therefore does not predict a fixed 6-mont
 
 ## 4. Which fields are given to the models
 
-The detailed CSV is converted into a common set of 22 numerical model features. The model uses the current visit's information, not the participant identifier or future visit's measurements.
+The detailed CSV is converted into a common set of 26 numerical model features. The model uses current and prior visit information plus the target time horizon, not the participant identifier or future visit measurements.
 
 | Model feature | Number of fields | How the software obtains or uses them |
 |---|---:|---|
@@ -112,10 +112,14 @@ The detailed CSV is converted into a common set of 22 numerical model features. 
 | lab_a, lab_b | 2 | Generic numeric fields with no units assigned by this software. |
 | current_stage_scaled | 1 | current_stage divided by 3. |
 | visit_gap_scaled | 1 | Months since the participant's previous visit divided by 12. It is 0 for the first visit. |
+| next_interval_scaled | 1 | Months until the target next visit divided by 12 (clipped to 10 years). |
+| prior_visit_count_scaled | 1 | Number of prior visits divided by 5. |
+| stage_velocity | 1 | Recent annual rate of stage change from the previous visit to the current visit (0 at baseline). |
+| prior_stage_mean_scaled | 1 | Mean of current and prior stage codes divided by 3. |
 | image_missing | 1 | 1 when all eight imaging-related values are missing at that visit; otherwise 0. |
 | wearable_missing | 1 | 1 when all six wearable-related values are missing at that visit; otherwise 0. |
 
-The 22 fields above are the model inputs. Several other columns have administrative or target roles:
+The 26 fields above are the model inputs. Several other columns have administrative or target roles:
 
 - **patient_id** groups visits, forms prediction examples, and keeps a participant in only one data partition. It is not a model input.
 - **time_months** orders visits and is used to calculate time gaps. Absolute month is not directly included in the current model feature list.
@@ -218,7 +222,7 @@ The simple-number option does not contain imaging or wearable measurements. The 
 
 ## 11. What the missing-information experiment means
 
-The Missing information tab uses a Random Forest trained on the original training partition. It then hides additional imaging-related or wearable-related values in the test partition and evaluates the same fitted model.
+The Missing information tab uses Random Forest and Neural multimodal fusion models trained on the original training partition. It then hides additional imaging-related or wearable-related values in the test partition and evaluates the same fitted models.
 
 The setting shown on the horizontal axis is the additional masking probability. For each test row, the software independently draws whether to mask the imaging group and whether to mask the wearable group. At 0.50, each group has a 50% additional masking chance per test row; a row can have neither, one, or both groups masked. Existing missing values in the input are not made into observed values.
 

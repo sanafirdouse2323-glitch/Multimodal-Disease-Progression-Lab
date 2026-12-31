@@ -128,16 +128,6 @@ with st.container(border=True):
         "not diagnoses or a recognised medical scale."
     )
 
-with st.container(border=True):
-    st.markdown("**A personal note from me**")
-    st.write(
-        "I prepared this initial demonstration in a relatively short period, using my current "
-        "understanding of machine learning and AI. I recognise that my knowledge is still developing "
-        "and that I have much more to learn. I would be sincerely grateful for an opportunity to receive "
-        "research guidance, strengthen my skills, and contribute to your research group's work. "
-        "Thank you very much for taking the time to explore my work."
-    )
-
 # Keep the data source, template download, and experiment controls together
 # in the centre of the page so visitors do not need to look in the sidebar.
 left_gutter, centre_panel, right_gutter = st.columns([1, 3.6, 1])

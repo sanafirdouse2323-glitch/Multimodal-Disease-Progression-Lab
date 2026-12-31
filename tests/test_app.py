@@ -88,7 +88,9 @@ def test_simple_number_entry_accepts_default_integer_table_and_runs():
 
     assert not app.exception, [exc.message for exc in app.exception]
     assert len(app.tabs) == 6
-    assert any("scan measurements or wearable-device measurements" in item.value for item in app.info)
+    assert any("scan or wearable-device measurements" in item.value for item in app.info)
+    neural_metric = [m for m in app.metric if m.label == "Neural model score"][0]
+    assert neural_metric.value == "Skipped"
 
 
 def test_spreadsheet_upload_source_is_available():
@@ -122,7 +124,7 @@ def test_synthetic_scenario_selector_accepts_all_sample_patterns():
 
 
 
-def test_homepage_presents_simple_first_multimodal_second_and_personal_note():
+def test_homepage_presents_simple_first_and_multimodal_second():
     app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=120).run(timeout=30)
     assert not app.exception, [exc.message for exc in app.exception]
 
@@ -133,7 +135,6 @@ def test_homepage_presents_simple_first_multimodal_second_and_personal_note():
     )
     assert "Step 1 — Begin with a few simple numbers" in visible_copy
     assert "Step 2 — Explore the multimodal example" in visible_copy
-    assert "A personal note from me" in visible_copy
-    assert "my knowledge is still developing" in visible_copy
+    assert "A personal note from me" not in visible_copy
     assert any(dataframe.value.shape == (6, 4) for dataframe in app.dataframe)
     assert app.radio[0].value == "Enter simple numbers"

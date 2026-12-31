@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from medprogress.data import TARGET_COL, create_forecast_examples, make_synthetic_cohort, split_by_patient  # noqa: E402
-from medprogress.evaluation import benchmark_modalities, train_neural_fusion  # noqa: E402
+from medprogress.evaluation import benchmark_modalities, compute_transition_metrics, train_neural_fusion  # noqa: E402
 
 
 SCENARIOS = ("no_signal", "progression_signal", "difficult")
@@ -95,6 +95,9 @@ def run(args: argparse.Namespace) -> tuple[pd.DataFrame, pd.DataFrame]:
             lr_metrics, lr_predictions = benchmark_modalities(
                 splits.train, splits.test, kind="logistic_regression", seed=seed
             )
+            hgb_metrics, hgb_predictions = benchmark_modalities(
+                splits.train, splits.test, kind="hist_gradient_boosting", seed=seed
+            )
             neural_metrics, neural_predictions, _ = train_neural_fusion(
                 splits.train, splits.validation, splits.test, epochs=args.epochs, seed=seed
             )
@@ -108,11 +111,14 @@ def run(args: argparse.Namespace) -> tuple[pd.DataFrame, pd.DataFrame]:
                 "Logistic Regression (wearables only)": lr_predictions["Wearables"],
                 "Logistic Regression (clinical/current stage)": lr_predictions["Clinical + temporal/current stage"],
                 "Logistic Regression (multimodal)": lr_predictions["Multimodal fusion"],
+                "Hist Gradient Boosting (clinical/current stage)": hgb_predictions["Clinical + temporal/current stage"],
+                "Hist Gradient Boosting (multimodal)": hgb_predictions["Multimodal fusion"],
                 "Neural multimodal fusion": neural_predictions,
             }
             metric_frames = {
                 "Random Forest": rf_metrics,
                 "Logistic Regression": lr_metrics,
+                "Hist Gradient Boosting": hgb_metrics,
             }
             feature_group_for_model = {
                 "imaging only": "Imaging",
@@ -121,8 +127,6 @@ def run(args: argparse.Namespace) -> tuple[pd.DataFrame, pd.DataFrame]:
                 "multimodal": "Multimodal fusion",
             }
 
-            actual_change = truth != persistence
-            n_actual_changes = int(actual_change.sum())
             for model_name, predictions in model_predictions.items():
                 accuracy = float(accuracy_score(truth, predictions))
                 if model_name == "Neural multimodal fusion":
@@ -135,26 +139,7 @@ def run(args: argparse.Namespace) -> tuple[pd.DataFrame, pd.DataFrame]:
                     matching = matching[matching["feature_group"] == group_name]
                     macro_f1 = float(matching.iloc[0]["macro_f1"])
 
-                predicted_change = predictions != persistence
-                true_positive = int((actual_change & predicted_change).sum())
-                false_positive = int((~actual_change & predicted_change).sum())
-                false_negative = int((actual_change & ~predicted_change).sum())
-                change_precision = (
-                    true_positive / (true_positive + false_positive)
-                    if true_positive + false_positive else 0.0
-                )
-                change_recall = (
-                    true_positive / (true_positive + false_negative)
-                    if true_positive + false_negative else 0.0
-                )
-                change_f1 = (
-                    2 * change_precision * change_recall / (change_precision + change_recall)
-                    if change_precision + change_recall else 0.0
-                )
-                exact_changed_accuracy = (
-                    float((predictions[actual_change] == truth[actual_change]).mean())
-                    if n_actual_changes else float("nan")
-                )
+                t_metrics = compute_transition_metrics(truth, persistence, predictions)
                 delta = accuracy - persistence_accuracy
                 ci_low, ci_high = patient_bootstrap_accuracy_delta(
                     splits.test,
@@ -172,11 +157,11 @@ def run(args: argparse.Namespace) -> tuple[pd.DataFrame, pd.DataFrame]:
                     "model": model_name,
                     "accuracy": accuracy,
                     "macro_f1": macro_f1,
-                    "actual_change_test_windows": n_actual_changes,
-                    "exact_next_stage_accuracy_on_changed_windows": exact_changed_accuracy,
-                    "change_detection_precision": float(change_precision),
-                    "change_detection_recall": float(change_recall),
-                    "change_detection_f1": float(change_f1),
+                    "actual_change_test_windows": t_metrics["actual_change_windows"],
+                    "exact_next_stage_accuracy_on_changed_windows": t_metrics["exact_changed_accuracy"],
+                    "change_detection_precision": t_metrics["change_precision"],
+                    "change_detection_recall": t_metrics["change_recall"],
+                    "change_detection_f1": t_metrics["change_f1"],
                     "persistence_accuracy": persistence_accuracy,
                     "accuracy_delta_vs_persistence": delta,
                     "patient_bootstrap_95ci_delta_low": ci_low,

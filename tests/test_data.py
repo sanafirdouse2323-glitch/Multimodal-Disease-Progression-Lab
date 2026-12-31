@@ -22,20 +22,38 @@ def test_synthetic_cohort_has_irregular_visits_and_modalities():
     assert cohort[WEARABLE_COLS].isna().any().any()
 
 
-def test_forecast_target_is_next_visit_and_schema_has_22_features():
+def test_forecast_target_is_next_visit_and_schema_has_26_features():
     cohort = make_synthetic_cohort(40, seed=8)
     examples = create_forecast_examples(cohort)
     assert examples.attrs["synthetic_only"] is True
-    assert len(FEATURE_COLS) == 22
+    assert len(FEATURE_COLS) == 26
     row = examples.iloc[0]
     patient_visits = cohort[cohort.patient_id == row.patient_id].sort_values("time_months")
     current_idx = patient_visits.index[patient_visits.time_months == row.time_months][0]
     current_pos = patient_visits.index.get_loc(current_idx)
     assert int(row[TARGET_COL]) == int(patient_visits.iloc[current_pos + 1].current_stage)
     assert row.next_interval_months > 0
+    assert np.isclose(row.next_interval_scaled, row.next_interval_months / 12.0)
     assert TARGET_COL not in FEATURE_COLS
     assert "patient_id" not in FEATURE_COLS
     assert not {"time_months", "next_interval_months", "synthetic_age", "synthetic_sex"}.intersection(FEATURE_COLS)
+
+
+def test_longitudinal_history_features_do_not_leak_future_visits():
+    cohort = make_synthetic_cohort(35, seed=12)
+    modified = cohort.copy(deep=True)
+    first_pid = modified["patient_id"].iloc[0]
+    last_idx = modified[modified["patient_id"] == first_pid].index[-1]
+    modified.loc[last_idx, "current_stage"] = (int(modified.loc[last_idx, "current_stage"]) + 1) % 4
+
+    base_ex = create_forecast_examples(cohort)
+    mod_ex = create_forecast_examples(modified)
+    base_first = base_ex[base_ex["patient_id"] == first_pid].iloc[0]
+    mod_first = mod_ex[mod_ex["patient_id"] == first_pid].iloc[0]
+    assert np.allclose(
+        base_first[FEATURE_COLS].fillna(-999.0).to_numpy(dtype=float),
+        mod_first[FEATURE_COLS].fillna(-999.0).to_numpy(dtype=float),
+    )
 
 
 def test_patient_ids_are_disjoint_across_splits():

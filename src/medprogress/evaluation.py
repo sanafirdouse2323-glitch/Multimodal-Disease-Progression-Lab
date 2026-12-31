@@ -9,13 +9,14 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import torch
-from sklearn.ensemble import RandomForestClassifier
+from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, classification_report, f1_score
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from torch import nn
+from torch.nn import functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
 from .data import (
@@ -71,6 +72,48 @@ def classification_metrics(y_true, y_pred) -> dict[str, Any]:
     }
 
 
+def compute_transition_metrics(
+    y_true: np.ndarray,
+    current_stage: np.ndarray,
+    y_pred: np.ndarray,
+) -> dict[str, float | int]:
+    """Evaluate whether a model detects stage transitions rather than only repeating current_stage."""
+    y_true_arr = np.asarray(y_true, dtype=int)
+    current_arr = np.asarray(current_stage, dtype=int)
+    y_pred_arr = np.asarray(y_pred, dtype=int)
+
+    actual_change = y_true_arr != current_arr
+    predicted_change = y_pred_arr != current_arr
+    n_actual_changes = int(actual_change.sum())
+    true_positive = int((actual_change & predicted_change).sum())
+    false_positive = int((~actual_change & predicted_change).sum())
+    false_negative = int((actual_change & ~predicted_change).sum())
+
+    precision = (
+        true_positive / (true_positive + false_positive)
+        if true_positive + false_positive else 0.0
+    )
+    recall = (
+        true_positive / (true_positive + false_negative)
+        if true_positive + false_negative else 0.0
+    )
+    change_f1 = (
+        2.0 * precision * recall / (precision + recall)
+        if precision + recall else 0.0
+    )
+    exact_changed_accuracy = (
+        float((y_pred_arr[actual_change] == y_true_arr[actual_change]).mean())
+        if n_actual_changes else float("nan")
+    )
+    return {
+        "actual_change_windows": n_actual_changes,
+        "exact_changed_accuracy": exact_changed_accuracy,
+        "change_precision": float(precision),
+        "change_recall": float(recall),
+        "change_f1": float(change_f1),
+    }
+
+
 def build_classical_model(kind: str, seed: int = 42) -> Pipeline:
     if kind == "random_forest":
         estimator = RandomForestClassifier(
@@ -78,7 +121,7 @@ def build_classical_model(kind: str, seed: int = 42) -> Pipeline:
             min_samples_leaf=2,
             class_weight="balanced_subsample",
             random_state=seed,
-            n_jobs=-1,
+            n_jobs=1,
         )
         return Pipeline([
             ("imputer", SimpleImputer(strategy="median", keep_empty_features=True)),
@@ -91,7 +134,16 @@ def build_classical_model(kind: str, seed: int = 42) -> Pipeline:
             ("scaler", StandardScaler()),
             ("model", estimator),
         ])
-    raise ValueError("kind must be 'random_forest' or 'logistic_regression'")
+    if kind == "hist_gradient_boosting":
+        estimator = HistGradientBoostingClassifier(
+            max_iter=150,
+            max_depth=5,
+            learning_rate=0.08,
+            class_weight="balanced",
+            random_state=seed,
+        )
+        return Pipeline([("model", estimator)])
+    raise ValueError("kind must be 'random_forest', 'logistic_regression', or 'hist_gradient_boosting'")
 
 
 def benchmark_modalities(
@@ -148,11 +200,11 @@ class _ResidualBlock(nn.Module):
         super().__init__()
         self.block = nn.Sequential(
             nn.Linear(width, width),
-            nn.BatchNorm1d(width),
+            nn.LayerNorm(width),
             nn.ReLU(),
             nn.Dropout(dropout),
             nn.Linear(width, width),
-            nn.BatchNorm1d(width),
+            nn.LayerNorm(width),
         )
         self.activation = nn.ReLU()
 
@@ -161,43 +213,147 @@ class _ResidualBlock(nn.Module):
 
 
 class MultimodalFusionNet(nn.Module):
-    """A stronger tabular fusion network with residual blocks."""
+    """Gated multimodal visit encoder with residual blocks and LayerNorm (safe for any batch size)."""
     def __init__(self, n_stages: int = 4):
         super().__init__()
+        self.n_image = len(IMAGE_COLS)
+        self.n_wearable = len(WEARABLE_COLS)
+        self.n_clinical = len(CLINICAL_COLS) + len(MISSING_COLS)
         self.image_encoder = nn.Sequential(
-            nn.Linear(len(IMAGE_COLS), 64), nn.BatchNorm1d(64), nn.ReLU(), nn.Dropout(0.15),
-            nn.Linear(64, 32), nn.BatchNorm1d(32), nn.ReLU(),
+            nn.Linear(self.n_image, 64), nn.LayerNorm(64), nn.ReLU(), nn.Dropout(0.15),
+            nn.Linear(64, 32), nn.LayerNorm(32), nn.ReLU(),
         )
         self.wearable_encoder = nn.Sequential(
-            nn.Linear(len(WEARABLE_COLS), 48), nn.BatchNorm1d(48), nn.ReLU(), nn.Dropout(0.15),
-            nn.Linear(48, 32), nn.BatchNorm1d(32), nn.ReLU(),
+            nn.Linear(self.n_wearable, 48), nn.LayerNorm(48), nn.ReLU(), nn.Dropout(0.15),
+            nn.Linear(48, 32), nn.LayerNorm(32), nn.ReLU(),
         )
-        clinical_size = len(CLINICAL_COLS) + len(MISSING_COLS)
         self.clinical_encoder = nn.Sequential(
-            nn.Linear(clinical_size, 64), nn.BatchNorm1d(64), nn.ReLU(), nn.Dropout(0.15),
-            nn.Linear(64, 32), nn.BatchNorm1d(32), nn.ReLU(),
+            nn.Linear(self.n_clinical, 64), nn.LayerNorm(64), nn.ReLU(), nn.Dropout(0.15),
+            nn.Linear(64, 32), nn.LayerNorm(32), nn.ReLU(),
         )
         self.fusion = nn.Sequential(
-            nn.Linear(96, 64), nn.BatchNorm1d(64), nn.ReLU(), nn.Dropout(0.20),
+            nn.Linear(96, 64), nn.LayerNorm(64), nn.ReLU(), nn.Dropout(0.20),
             _ResidualBlock(64, dropout=0.15),
-            nn.Linear(64, 32), nn.BatchNorm1d(32), nn.ReLU(),
+            nn.Linear(64, 32), nn.LayerNorm(32), nn.ReLU(),
         )
         self.classifier = nn.Linear(32, n_stages)
-        # A small residual skip from the current stage lets the network learn
-        # corrections to the strong persistence baseline instead of re-learning it.
         self.current_stage_skip = nn.Linear(1, n_stages)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        n_image = len(IMAGE_COLS)
-        n_wearable = len(WEARABLE_COLS)
-        n_clinical = len(CLINICAL_COLS) + len(MISSING_COLS)
-        image = self.image_encoder(x[:, :n_image])
-        wearable = self.wearable_encoder(x[:, n_image:n_image + n_wearable])
-        clinical = self.clinical_encoder(x[:, n_image + n_wearable:n_image + n_wearable + n_clinical])
-        fused = self.fusion(torch.cat([image, wearable, clinical], dim=1))
+    def encode_visits(
+        self,
+        x: torch.Tensor,
+        image_present: torch.Tensor | None = None,
+        wearable_present: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        image = self.image_encoder(x[:, : self.n_image])
+        wearable = self.wearable_encoder(x[:, self.n_image : self.n_image + self.n_wearable])
+        clinical = self.clinical_encoder(
+            x[:, self.n_image + self.n_wearable : self.n_image + self.n_wearable + self.n_clinical]
+        )
+        if image_present is not None:
+            image = image * image_present.unsqueeze(1)
+        if wearable_present is not None:
+            wearable = wearable * wearable_present.unsqueeze(1)
+        return self.fusion(torch.cat([image, wearable, clinical], dim=1))
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        image_present: torch.Tensor | None = None,
+        wearable_present: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        fused = self.encode_visits(x, image_present=image_present, wearable_present=wearable_present)
         logits = self.classifier(fused)
         current_stage_index = FEATURE_COLS.index("current_stage_scaled")
-        return logits + self.current_stage_skip(x[:, current_stage_index:current_stage_index + 1])
+        return logits + self.current_stage_skip(x[:, current_stage_index : current_stage_index + 1])
+
+
+class LongitudinalFusionNet(nn.Module):
+    """Sequence-aware multimodal fusion model using a GRU over causal visit histories."""
+    def __init__(self, n_stages: int = 4):
+        super().__init__()
+        self.visit_encoder = MultimodalFusionNet(n_stages=n_stages)
+        self.gru = nn.GRU(input_size=32, hidden_size=32, batch_first=True)
+        self.head = nn.Sequential(
+            nn.Linear(64, 32),
+            nn.ReLU(),
+            nn.Dropout(0.15),
+            nn.Linear(32, n_stages),
+        )
+
+    def forward(
+        self,
+        x_seq: torch.Tensor,
+        img_seq: torch.Tensor,
+        wear_seq: torch.Tensor,
+        seq_lengths: torch.Tensor,
+    ) -> torch.Tensor:
+        batch_size, seq_len, n_features = x_seq.shape
+        flat_x = x_seq.reshape(batch_size * seq_len, n_features)
+        flat_img = img_seq.reshape(batch_size * seq_len)
+        flat_wear = wear_seq.reshape(batch_size * seq_len)
+        visit_embs = self.visit_encoder.encode_visits(
+            flat_x, image_present=flat_img, wearable_present=flat_wear
+        ).reshape(batch_size, seq_len, 32)
+
+        packed = nn.utils.rnn.pack_padded_sequence(
+            visit_embs,
+            seq_lengths.detach().cpu().clamp(min=1),
+            batch_first=True,
+            enforce_sorted=False,
+        )
+        _, h_n = self.gru(packed)
+        seq_summary = h_n[-1]
+        last_indices = (seq_lengths - 1).clamp(min=0)
+        current_visit_emb = visit_embs[torch.arange(batch_size, device=x_seq.device), last_indices]
+        current_x = x_seq[torch.arange(batch_size, device=x_seq.device), last_indices]
+        current_stage_index = FEATURE_COLS.index("current_stage_scaled")
+        skip = self.visit_encoder.current_stage_skip(
+            current_x[:, current_stage_index : current_stage_index + 1]
+        )
+        return self.head(torch.cat([seq_summary, current_visit_emb], dim=1)) + skip
+
+
+def _modality_presence_masks(frame: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    img_present = 1.0 - frame["image_missing"].to_numpy(dtype=np.float32)
+    wear_present = 1.0 - frame["wearable_missing"].to_numpy(dtype=np.float32)
+    return (
+        np.array(np.clip(img_present, 0.0, 1.0), dtype=np.float32, copy=True),
+        np.array(np.clip(wear_present, 0.0, 1.0), dtype=np.float32, copy=True),
+    )
+
+
+def build_patient_sequences(
+    frame: pd.DataFrame,
+    x_scaled: np.ndarray,
+    img_present: np.ndarray,
+    wear_present: np.ndarray,
+    max_seq_len: int = 8,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Build causal right-padded visit sequences for each row in frame."""
+    n_rows, n_features = x_scaled.shape
+    x_seq = np.zeros((n_rows, max_seq_len, n_features), dtype=np.float32)
+    img_seq = np.zeros((n_rows, max_seq_len), dtype=np.float32)
+    wear_seq = np.zeros((n_rows, max_seq_len), dtype=np.float32)
+    seq_lengths = np.ones(n_rows, dtype=np.int64)
+
+    patient_ids = frame["patient_id"].to_numpy()
+    times = frame["time_months"].to_numpy(dtype=float)
+    grouped: dict[Any, list[int]] = {}
+    for idx, pid in enumerate(patient_ids):
+        grouped.setdefault(pid, []).append(idx)
+    for indices in grouped.values():
+        indices.sort(key=lambda pos: times[pos])
+        for pos_in_patient, row_idx in enumerate(indices):
+            start = max(0, pos_in_patient - max_seq_len + 1)
+            prefix = indices[start : pos_in_patient + 1]
+            length = len(prefix)
+            x_seq[row_idx, :length] = x_scaled[prefix]
+            img_seq[row_idx, :length] = img_present[prefix]
+            wear_seq[row_idx, :length] = wear_present[prefix]
+            seq_lengths[row_idx] = length
+
+    return x_seq, img_seq, wear_seq, seq_lengths
 
 
 def _fit_neural_model(
@@ -205,7 +361,7 @@ def _fit_neural_model(
     validation: pd.DataFrame,
     epochs: int,
     seed: int,
-) -> tuple[MultimodalFusionNet, Preprocessor, pd.DataFrame]:
+) -> tuple[LongitudinalFusionNet, Preprocessor, pd.DataFrame]:
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -225,18 +381,35 @@ def _fit_neural_model(
     y_train = np.array(train[TARGET_COL].to_numpy(dtype=np.int64), dtype=np.int64, copy=True)
     y_val = np.array(validation[TARGET_COL].to_numpy(dtype=np.int64), dtype=np.int64, copy=True)
 
-    model = MultimodalFusionNet()
-    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-3)
+    img_train, wear_train = _modality_presence_masks(train)
+    img_val, wear_val = _modality_presence_masks(validation)
+    x_train_seq, img_train_seq, wear_train_seq, len_train = build_patient_sequences(
+        train, x_train, img_train, wear_train
+    )
+    x_val_seq, img_val_seq, wear_val_seq, len_val = build_patient_sequences(
+        validation, x_val, img_val, wear_val
+    )
+
+    model = LongitudinalFusionNet()
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1.5e-3, weight_decay=1e-3)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs))
     class_counts = np.bincount(y_train, minlength=4).astype(np.float64)
     class_weights = np.where(
         class_counts > 0,
-        len(y_train) / (4.0 * np.maximum(class_counts, 1.0)),
+        np.clip(len(y_train) / (4.0 * np.maximum(class_counts, 1.0)), 0.5, 4.0),
         0.0,
     )
-    loss_fn = nn.CrossEntropyLoss(weight=torch.tensor(class_weights, dtype=torch.float32))
-    train_ds = TensorDataset(torch.from_numpy(x_train), torch.from_numpy(y_train))
-    loader = DataLoader(train_ds, batch_size=64, shuffle=True)
+    weight_tensor = torch.tensor(class_weights, dtype=torch.float32)
+    stage_values = torch.arange(len(STAGE_LABELS), dtype=torch.float32)
+    batch_size = min(64, max(8, len(x_train) // 4))
+    train_ds = TensorDataset(
+        torch.from_numpy(x_train_seq),
+        torch.from_numpy(img_train_seq),
+        torch.from_numpy(wear_train_seq),
+        torch.from_numpy(len_train),
+        torch.from_numpy(y_train),
+    )
+    loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True)
     best_f1 = -1.0
     best_state = copy.deepcopy(model.state_dict())
     history: list[dict] = []
@@ -246,17 +419,27 @@ def _fit_neural_model(
     for epoch in range(epochs):
         model.train()
         epoch_losses: list[float] = []
-        for xb, yb in loader:
-            logits = model(xb)
-            loss = loss_fn(logits, yb)
+        for xb, img_b, wear_b, len_b, yb in loader:
+            logits = model(xb, img_b, wear_b, len_b)
+            ce_loss = F.cross_entropy(logits, yb, weight=weight_tensor)
+            probs = F.softmax(logits, dim=1)
+            expected_stage = (probs * stage_values).sum(dim=1)
+            ordinal_loss = F.smooth_l1_loss(expected_stage, yb.float())
+            loss = ce_loss + 0.35 * ordinal_loss
             optimizer.zero_grad()
             loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
             epoch_losses.append(float(loss.detach().item()))
 
         model.eval()
         with torch.no_grad():
-            val_logits = model(torch.from_numpy(x_val))
+            val_logits = model(
+                torch.from_numpy(x_val_seq),
+                torch.from_numpy(img_val_seq),
+                torch.from_numpy(wear_val_seq),
+                torch.from_numpy(len_val),
+            )
             val_pred = val_logits.argmax(dim=1).cpu().numpy()
         val_metrics = classification_metrics(y_val, val_pred)
         history.append({
@@ -279,6 +462,29 @@ def _fit_neural_model(
     return model, preprocessor, pd.DataFrame(history)
 
 
+def _predict_neural_model(
+    model: LongitudinalFusionNet,
+    preprocessor: Preprocessor,
+    frame: pd.DataFrame,
+) -> np.ndarray:
+    x = np.array(
+        preprocessor.transform(frame[FEATURE_COLS].to_numpy(dtype=float)),
+        dtype=np.float32,
+        copy=True,
+    )
+    img_present, wear_present = _modality_presence_masks(frame)
+    x_seq, img_seq, wear_seq, seq_len = build_patient_sequences(frame, x, img_present, wear_present)
+    model.eval()
+    with torch.no_grad():
+        logits = model(
+            torch.from_numpy(x_seq),
+            torch.from_numpy(img_seq),
+            torch.from_numpy(wear_seq),
+            torch.from_numpy(seq_len),
+        )
+        return logits.argmax(dim=1).cpu().numpy().astype(int)
+
+
 def train_neural_fusion(
     train: pd.DataFrame,
     validation: pd.DataFrame,
@@ -286,36 +492,39 @@ def train_neural_fusion(
     epochs: int = 20,
     seed: int = 42,
 ) -> tuple[dict[str, Any], np.ndarray, pd.DataFrame]:
-    """Train fusion model; fit preprocessing on train only; select by validation macro-F1."""
+    """Train longitudinal fusion model; fit preprocessing on train only; select by validation macro-F1."""
     if epochs < 1:
         raise ValueError("epochs must be positive")
     model, preprocessor, history = _fit_neural_model(train, validation, epochs, seed)
-    x_test = np.array(
-        preprocessor.transform(test[FEATURE_COLS].to_numpy(dtype=float)),
-        dtype=np.float32,
-        copy=True,
-    )
+    predictions = _predict_neural_model(model, preprocessor, test)
     y_test = np.array(test[TARGET_COL].to_numpy(dtype=np.int64), dtype=np.int64, copy=True)
-    model.eval()
-    with torch.no_grad():
-        test_logits = model(torch.from_numpy(x_test))
-        predictions = test_logits.argmax(dim=1).cpu().numpy().astype(int)
     metrics = classification_metrics(y_test, predictions)
     return metrics, predictions, history
 
 
-def mask_test_modalities(test: pd.DataFrame, probability: float, seed: int = 42) -> pd.DataFrame:
+def mask_test_modalities(
+    test: pd.DataFrame,
+    probability: float,
+    seed: int = 42,
+    mechanism: str = "mcar",
+) -> pd.DataFrame:
     """Apply test-time modality dropout without mutating the input frame.
 
-    This is a stress test of a model trained on the original training split. It is not
-    equivalent to training a model with modality dropout or to a missingness study.
+    Supports 'mcar' (uniform random) and 'severity_mar' (higher dropout for higher stages).
     """
     if not np.isfinite(probability) or not 0 <= probability <= 1:
         raise ValueError("probability must be between 0 and 1")
+    if mechanism not in ("mcar", "severity_mar"):
+        raise ValueError("mechanism must be 'mcar' or 'severity_mar'")
     rng = np.random.default_rng(seed)
     masked = test.copy(deep=True)
-    image_mask = rng.random(len(masked)) < probability
-    wearable_mask = rng.random(len(masked)) < probability
+    if mechanism == "mcar":
+        row_probs = np.full(len(masked), probability, dtype=float)
+    else:
+        severity = masked["current_stage"].to_numpy(dtype=float) / 3.0
+        row_probs = np.clip(probability * (0.5 + 0.75 * severity), 0.0, 1.0)
+    image_mask = rng.random(len(masked)) < row_probs
+    wearable_mask = rng.random(len(masked)) < row_probs
     if image_mask.any():
         masked.loc[image_mask, IMAGE_COLS] = np.nan
         masked.loc[image_mask, "image_missing"] = 1
@@ -331,23 +540,28 @@ def evaluate_missingness_stress(
     probabilities: tuple[float, ...] = (0.0, 0.10, 0.25, 0.50),
     seed: int = 42,
     model_kind: str = "random_forest",
+    mechanisms: tuple[str, ...] = ("mcar", "severity_mar"),
 ) -> pd.DataFrame:
-    """Evaluate a fixed classical model under added inference-time modality dropout."""
+    """Evaluate a fixed classical model under added inference-time MCAR and MAR modality dropout."""
     model = build_classical_model(model_kind, seed=seed)
     model.fit(train[FEATURE_COLS].astype(float), train[TARGET_COL].astype(int))
     rows: list[dict] = []
     y_test = test[TARGET_COL].astype(int).to_numpy()
-    for probability in probabilities:
-        masked = mask_test_modalities(test, probability, seed=seed + int(probability * 1000))
-        pred = model.predict(masked[FEATURE_COLS].astype(float))
-        metrics = classification_metrics(y_test, pred)
-        rows.append({
-            "model": model_kind.replace("_", " ").title(),
-            "additional_test_time_modality_dropout": probability,
-            "accuracy": metrics["accuracy"],
-            "macro_f1": metrics["macro_f1"],
-            "n_test_examples": metrics["n_test_examples"],
-        })
+    for mechanism in mechanisms:
+        for probability in probabilities:
+            masked = mask_test_modalities(
+                test, probability, seed=seed + int(probability * 1000), mechanism=mechanism
+            )
+            pred = model.predict(masked[FEATURE_COLS].astype(float))
+            metrics = classification_metrics(y_test, pred)
+            rows.append({
+                "model": model_kind.replace("_", " ").title(),
+                "mechanism": mechanism,
+                "additional_test_time_modality_dropout": probability,
+                "accuracy": metrics["accuracy"],
+                "macro_f1": metrics["macro_f1"],
+                "n_test_examples": metrics["n_test_examples"],
+            })
     return pd.DataFrame(rows)
 
 
@@ -358,29 +572,27 @@ def evaluate_neural_missingness_stress(
     probabilities: tuple[float, ...] = (0.0, 0.10, 0.25, 0.50),
     epochs: int = 20,
     seed: int = 42,
+    mechanisms: tuple[str, ...] = ("mcar", "severity_mar"),
 ) -> pd.DataFrame:
-    """Evaluate the neural fusion model under added inference-time modality dropout."""
+    """Evaluate the longitudinal neural fusion model under added inference-time MCAR and MAR dropout."""
     model, preprocessor, _ = _fit_neural_model(train, validation, epochs, seed)
     rows: list[dict] = []
     y_test = test[TARGET_COL].astype(int).to_numpy()
-    for probability in probabilities:
-        masked = mask_test_modalities(test, probability, seed=seed + int(probability * 1000))
-        x = np.array(
-            preprocessor.transform(masked[FEATURE_COLS].to_numpy(dtype=float)),
-            dtype=np.float32,
-            copy=True,
-        )
-        model.eval()
-        with torch.no_grad():
-            pred = model(torch.from_numpy(x)).argmax(dim=1).cpu().numpy().astype(int)
-        metrics = classification_metrics(y_test, pred)
-        rows.append({
-            "model": "Neural multimodal fusion",
-            "additional_test_time_modality_dropout": probability,
-            "accuracy": metrics["accuracy"],
-            "macro_f1": metrics["macro_f1"],
-            "n_test_examples": metrics["n_test_examples"],
-        })
+    for mechanism in mechanisms:
+        for probability in probabilities:
+            masked = mask_test_modalities(
+                test, probability, seed=seed + int(probability * 1000), mechanism=mechanism
+            )
+            pred = _predict_neural_model(model, preprocessor, masked)
+            metrics = classification_metrics(y_test, pred)
+            rows.append({
+                "model": "Neural multimodal fusion",
+                "mechanism": mechanism,
+                "additional_test_time_modality_dropout": probability,
+                "accuracy": metrics["accuracy"],
+                "macro_f1": metrics["macro_f1"],
+                "n_test_examples": metrics["n_test_examples"],
+            })
     return pd.DataFrame(rows)
 
 

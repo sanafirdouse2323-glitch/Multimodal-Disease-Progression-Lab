@@ -3,10 +3,13 @@ import torch
 
 from medprogress.data import FEATURE_COLS, IMAGE_COLS, TARGET_COL, create_forecast_examples, make_synthetic_cohort, split_by_patient
 from medprogress.evaluation import (
+    LongitudinalFusionNet,
     MultimodalFusionNet,
     Preprocessor,
     benchmark_modalities,
+    compute_transition_metrics,
     evaluate_missingness_stress,
+    evaluate_neural_missingness_stress,
     mask_test_modalities,
     subgroup_metrics,
     train_neural_fusion,
@@ -28,10 +31,25 @@ def test_preprocessor_is_fitted_from_training_values_only():
     assert processor.median.tolist() == [2.0, 4.0]
 
 
-def test_neural_fusion_forward_has_four_stage_logits():
+def test_neural_fusion_forward_has_four_stage_logits_and_gates_missing_modalities():
     model = MultimodalFusionNet()
-    output = model(torch.zeros(5, len(FEATURE_COLS)))
-    assert tuple(output.shape) == (5, 4)
+    model.eval()
+    x1 = torch.zeros(2, len(FEATURE_COLS))
+    x2 = x1.clone()
+    x2[:, :8] = 5.0
+    output = model(x1)
+    assert tuple(output.shape) == (2, 4)
+
+    img_absent = torch.zeros(2)
+    wear_present = torch.ones(2)
+    out1 = model(x1, image_present=img_absent, wearable_present=wear_present)
+    out2 = model(x2, image_present=img_absent, wearable_present=wear_present)
+    assert torch.allclose(out1, out2)
+
+    seq_model = LongitudinalFusionNet()
+    seq_model.eval()
+    seq_logits = seq_model(torch.zeros(3, 4, len(FEATURE_COLS)), torch.ones(3, 4), torch.ones(3, 4), torch.tensor([1, 2, 4]))
+    assert tuple(seq_logits.shape) == (3, 4)
 
 
 def test_modality_masking_is_validated_and_does_not_mutate_original():
@@ -77,15 +95,37 @@ def test_missingness_stress_runs_without_mutating_inputs():
     )
     assert list(stress.columns) == [
         "model",
+        "mechanism",
         "additional_test_time_modality_dropout",
         "accuracy",
         "macro_f1",
         "n_test_examples",
     ]
-    assert len(stress) == 3
-    assert stress["additional_test_time_modality_dropout"].tolist() == [0.0, 0.25, 0.5]
+    assert set(stress["mechanism"]) == {"mcar", "severity_mar"}
+    assert len(stress) == 6
     assert np.isfinite(stress[["accuracy", "macro_f1"]].to_numpy()).all()
     assert splits.test.equals(original)
+
+    nn_stress = evaluate_neural_missingness_stress(
+        splits.train, splits.validation, splits.test, probabilities=(0.0, 0.5), epochs=2, seed=6
+    )
+    assert set(nn_stress["mechanism"]) == {"mcar", "severity_mar"}
+    assert len(nn_stress) == 4
+
+    hgb_metrics, hgb_pred = benchmark_modalities(
+        splits.train, splits.test, "hist_gradient_boosting", seed=6
+    )
+    assert len(hgb_pred["Multimodal fusion"]) == len(splits.test)
+    assert np.isfinite(hgb_metrics[["accuracy", "macro_f1"]].to_numpy()).all()
+
+    t_metrics = compute_transition_metrics(
+        np.array([0, 1, 2, 2]),
+        np.array([0, 0, 2, 1]),
+        np.array([0, 1, 2, 1]),
+    )
+    assert t_metrics["actual_change_windows"] == 2
+    assert t_metrics["change_precision"] == 1.0
+    assert t_metrics["change_recall"] == 0.5
 
 
 def test_subgroup_metrics_handles_missing_test_age():

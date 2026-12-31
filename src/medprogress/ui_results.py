@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import json
 
 import pandas as pd
@@ -7,7 +8,8 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from medprogress.data import TARGET_COL
+from medprogress.data import IMAGE_COLS, TARGET_COL, WEARABLE_COLS
+from medprogress.evaluation import compute_transition_metrics
 
 
 def render_results(result, settings, splits, benchmarks):
@@ -23,7 +25,16 @@ def render_results(result, settings, splits, benchmarks):
     c1.metric("People in this example", f"{len(result['cohort']['patient_id'].unique()):,}")
     c2.metric("Visit-to-visit examples", f"{len(result['examples']):,}")
     c3.metric("Examples checked", f"{len(splits.test):,}")
-    c4.metric("Neural model score", f"{result['neural_metrics']['macro_f1'] * 100:.0f}%")
+    neural_f1 = result["neural_metrics"]["macro_f1"]
+    c4.metric(
+        "Neural model score",
+        "Skipped" if math.isnan(neural_f1) else f"{neural_f1 * 100:.0f}%",
+    )
+    if len(splits.test) < 25:
+        st.warning(
+            f"Small test partition ({len(splits.test)} visit-pairs): scores on fewer than 25 test examples "
+            "fluctuate heavily with the random seed and are for UI exploration only."
+        )
     st.caption(
         "The neural model score is its macro-F1 on the held-out test examples. "
         "It is not the accuracy of every model and is not a measure of medical certainty. "
@@ -61,7 +72,12 @@ def render_results(result, settings, splits, benchmarks):
             )
         fusion_rows = benchmarks[
             ((benchmarks["feature_group"] == "Multimodal fusion") &
-             (benchmarks["model"].isin(["Random Forest", "Logistic Regression", "Neural multimodal fusion"])))
+             (benchmarks["model"].isin([
+                 "Random Forest",
+                 "Logistic Regression",
+                 "Hist Gradient Boosting",
+                 "Neural multimodal fusion",
+             ])))
             | benchmarks["model"].str.contains("baseline", case=False, na=False)
         ].copy()
         display_rows = fusion_rows.copy()
@@ -106,43 +122,29 @@ def render_results(result, settings, splits, benchmarks):
 
         actual_stage = splits.test["target_stage"].astype(int).to_numpy()
         current_stage = splits.test["current_stage"].astype(int).to_numpy()
-        actual_change = actual_stage != current_stage
-        n_actual_changes = int(actual_change.sum())
         if result.get("data_mode") == "simple_numbers":
             transition_predictions = {
                 "Repeat current stage": current_stage,
-                "Random Forest": result["random_forest_predictions"],
-                "Logistic Regression": result["logistic_regression_predictions"],
-                "Neural model": result["neural_predictions"],
             }
         else:
             transition_predictions = {
                 "Persistence baseline": current_stage,
                 "Random Forest (combined data)": result["random_forest_predictions"],
                 "Logistic Regression (combined data)": result["logistic_regression_predictions"],
+                "Hist Gradient Boosting (combined data)": result["hist_gradient_boosting_predictions"],
                 "Neural multimodal fusion": result["neural_predictions"],
             }
         transition_rows = []
         for model_name, raw_prediction in transition_predictions.items():
             prediction = pd.Series(raw_prediction).to_numpy(dtype=int)
-            predicted_change = prediction != current_stage
-            true_positive = int((actual_change & predicted_change).sum())
-            false_positive = int((~actual_change & predicted_change).sum())
-            false_negative = int((actual_change & ~predicted_change).sum())
-            precision = true_positive / (true_positive + false_positive) if true_positive + false_positive else 0.0
-            recall = true_positive / (true_positive + false_negative) if true_positive + false_negative else 0.0
-            change_f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
-            exact_changed_accuracy = (
-                float((prediction[actual_change] == actual_stage[actual_change]).mean())
-                if n_actual_changes else float("nan")
-            )
+            t_metrics = compute_transition_metrics(actual_stage, current_stage, prediction)
             transition_rows.append({
                 "model": model_name,
-                "actual stage-change windows": n_actual_changes,
-                "exact next-stage accuracy on changed windows": exact_changed_accuracy,
-                "change-detection precision": precision,
-                "change-detection recall": recall,
-                "change-detection F1": change_f1,
+                "actual stage-change windows": t_metrics["actual_change_windows"],
+                "exact next-stage accuracy on changed windows": t_metrics["exact_changed_accuracy"],
+                "change-detection precision": t_metrics["change_precision"],
+                "change-detection recall": t_metrics["change_recall"],
+                "change-detection F1": t_metrics["change_f1"],
             })
         st.subheader("Can the model notice when a stage number changes?")
         st.caption(
@@ -181,16 +183,23 @@ def render_results(result, settings, splits, benchmarks):
         if result.get("data_mode") != "simple_numbers":
             st.caption("I select the neural model using validation data. I do not use test labels for training or selection.")
 
+    has_modality_measurements = (
+        int(result["cohort"][IMAGE_COLS].notna().sum().sum()) > 0
+        or int(result["cohort"][WEARABLE_COLS].notna().sum().sum()) > 0
+    )
+
     with modalities_tab:
         st.subheader("Which kinds of data were included?")
-        if result.get("data_mode") == "simple_numbers":
+        if result.get("data_mode") == "simple_numbers" or not has_modality_measurements:
             st.info(
-                "The simple-number option contains visit times and stage numbers only. "
-                "It does not include scan measurements or wearable-device measurements, so a comparison between those data groups is not available here. "
-                "Use the spreadsheet option with already-prepared numerical features for a multimodal comparison."
+                "This dataset contains visit times and stage numbers without scan or wearable-device measurements, "
+                "so a comparison across imaging and wearable data groups is not available here. "
+                "Use the synthetic demo or upload a CSV with prepared img_ and wear_ features for a multimodal comparison."
             )
         else:
-            classic = benchmarks[benchmarks["model"].isin(["Random Forest", "Logistic Regression"])].copy()
+            classic = benchmarks[
+                benchmarks["model"].isin(["Random Forest", "Logistic Regression", "Hist Gradient Boosting"])
+            ].copy()
             fig = px.bar(
                 classic,
                 x="feature_group",
@@ -206,16 +215,16 @@ def render_results(result, settings, splits, benchmarks):
 
     with missing_tab:
         st.subheader("What happens when some information is missing?")
-        if result.get("data_mode") == "simple_numbers":
+        if result.get("data_mode") == "simple_numbers" or not has_modality_measurements:
             st.info(
-                "The simple-number example does not include scan or wearable measurements, so this extra missing-information test does not apply. "
+                "This dataset does not include scan or wearable measurements, so this extra missing-information test does not apply. "
                 "It is available when a dataset includes the corresponding numerical feature groups."
             )
         else:
             miss = result["missingness"].copy()
             st.write(
-                "I train fixed models on the original training data. I then hide additional image or wearable feature values during testing "
-                "to see how each model responds. I do not retrain them for each setting."
+                "I train fixed models on the original training data, then hide additional image or wearable values during testing "
+                "under both uniform random (MCAR) and severity-dependent (MAR) dropout without retraining."
             )
             st.dataframe(miss, use_container_width=True, hide_index=True)
             fig = px.line(
@@ -223,11 +232,12 @@ def render_results(result, settings, splits, benchmarks):
                 x="additional_test_time_modality_dropout",
                 y="macro_f1",
                 color="model",
+                facet_col="mechanism" if "mechanism" in miss.columns else None,
                 markers=True,
                 range_y=[0, 1],
-                title="Model score as more feature information is hidden",
+                title="Model score as more feature information is hidden (MCAR vs. severity-dependent MAR)",
             )
-            fig.update_xaxes(title="Chance of additionally hiding one data group")
+            fig.update_xaxes(title="Base dropout rate")
             st.plotly_chart(fig, use_container_width=True)
             st.caption("This is a controlled software test, not proof that a model is robust to missing real-world information.")
 
@@ -261,6 +271,8 @@ def render_results(result, settings, splits, benchmarks):
             st.caption(
                 f"Simulated sample size: {causal['n']:,}. Estimated propensity-score range: "
                 f"{causal['propensity_min']:.3f}–{causal['propensity_max']:.3f}. "
+                f"Max covariate SMD before IPW: {causal['max_smd_before_ipw']:.3f}, after IPW: {causal['max_smd_after_ipw']:.3f}. "
+                f"Effective sample size (ESS): treated {causal['ess_treated']:.0f}, control {causal['ess_control']:.0f}. "
                 "I use this exercise to check estimator behaviour when the data-generating assumptions are known. It does not establish causal identification in real clinical data."
             )
 
@@ -317,6 +329,7 @@ def render_results(result, settings, splits, benchmarks):
         ].copy()
         prediction_export["random_forest_fused_prediction"] = result["random_forest_predictions"]
         prediction_export["logistic_regression_fused_prediction"] = result["logistic_regression_predictions"]
+        prediction_export["hist_gradient_boosting_fused_prediction"] = result["hist_gradient_boosting_predictions"]
         prediction_export["neural_fusion_prediction"] = result["neural_predictions"]
         st.download_button(
             "Download held-out predictions (CSV)",

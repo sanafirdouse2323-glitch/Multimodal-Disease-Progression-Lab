@@ -56,6 +56,28 @@ def simulate_treatment_effect(
     weighted_control = float(np.average(outcome[~treated_mask], weights=weights[~treated_mask]))
     ipw_effect = weighted_treated - weighted_control
 
+    covariates = np.column_stack([risk, age - 62.0])
+    def _max_smd(cov: np.ndarray, t_mask: np.ndarray, w: np.ndarray | None = None) -> float:
+        smds = []
+        for j in range(cov.shape[1]):
+            x1 = cov[t_mask, j]
+            x0 = cov[~t_mask, j]
+            if w is None:
+                m1, m0 = x1.mean(), x0.mean()
+                v1, v0 = x1.var(), x0.var()
+            else:
+                w1, w0 = w[t_mask], w[~t_mask]
+                m1 = np.average(x1, weights=w1)
+                m0 = np.average(x0, weights=w0)
+                v1 = np.average((x1 - m1) ** 2, weights=w1)
+                v0 = np.average((x0 - m0) ** 2, weights=w0)
+            denom = np.sqrt(0.5 * (v1 + v0))
+            smds.append(abs(m1 - m0) / denom if denom > 1e-12 else 0.0)
+        return float(max(smds))
+
+    def _ess(w: np.ndarray) -> float:
+        return float((w.sum() ** 2) / np.sum(w ** 2))
+
     estimates = {
         "known_simulated_effect": float(true_effect),
         "naive_difference": float(naive_difference),
@@ -63,6 +85,10 @@ def simulate_treatment_effect(
         "inverse_probability_weighting": float(ipw_effect),
         "propensity_min": float(propensity.min()),
         "propensity_max": float(propensity.max()),
+        "max_smd_before_ipw": _max_smd(covariates, treated_mask),
+        "max_smd_after_ipw": _max_smd(covariates, treated_mask, weights),
+        "ess_treated": _ess(weights[treated_mask]),
+        "ess_control": _ess(weights[~treated_mask]),
         "n": int(n),
     }
     return frame, estimates

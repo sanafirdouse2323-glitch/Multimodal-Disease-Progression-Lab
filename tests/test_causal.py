@@ -7,6 +7,9 @@ def test_adjusted_estimator_recovers_known_simulated_effect_reasonably_well():
     assert estimates["n"] == 6000
     assert estimates["propensity_min"] > 0
     assert estimates["propensity_max"] < 1
+    assert estimates["max_smd_after_ipw"] < estimates["max_smd_before_ipw"]
+    assert 0 < estimates["ess_treated"] <= 6000
+    assert 0 < estimates["ess_control"] <= 6000
 
 
 def test_causal_simulation_rejects_too_small_sample():

@@ -84,6 +84,7 @@ def run_experiment(
         ])
         rf_predictions = {"Multimodal fusion": persistence_pred}
         lr_predictions = {"Multimodal fusion": persistence_pred}
+        hgb_predictions = {"Multimodal fusion": persistence_pred}
         neural_predictions = persistence_pred
         neural_metrics = {
             "n_test_examples": int(len(y_test)),
@@ -102,7 +103,10 @@ def run_experiment(
         lr_metrics, lr_predictions = benchmark_modalities(
             splits.train, splits.test, kind="logistic_regression", seed=seed
         )
-        benchmarks = pd.concat([rf_metrics, lr_metrics], ignore_index=True)
+        hgb_metrics, hgb_predictions = benchmark_modalities(
+            splits.train, splits.test, kind="hist_gradient_boosting", seed=seed
+        )
+        benchmarks = pd.concat([rf_metrics, lr_metrics, hgb_metrics], ignore_index=True)
 
         neural_metrics, neural_predictions, history = train_neural_fusion(
             splits.train, splits.validation, splits.test, epochs=epochs, seed=seed
@@ -120,6 +124,7 @@ def run_experiment(
             [
                 evaluate_missingness_stress(splits.train, splits.test, seed=seed, model_kind="random_forest"),
                 evaluate_missingness_stress(splits.train, splits.test, seed=seed, model_kind="logistic_regression"),
+                evaluate_missingness_stress(splits.train, splits.test, seed=seed, model_kind="hist_gradient_boosting"),
                 evaluate_neural_missingness_stress(
                     splits.train, splits.validation, splits.test, epochs=epochs, seed=seed
                 ),
@@ -141,6 +146,7 @@ def run_experiment(
         "benchmarks": benchmarks.sort_values(["model", "feature_group"]).reset_index(drop=True),
         "random_forest_predictions": rf_predictions["Multimodal fusion"],
         "logistic_regression_predictions": lr_predictions["Multimodal fusion"],
+        "hist_gradient_boosting_predictions": hgb_predictions["Multimodal fusion"],
         "neural_predictions": neural_predictions,
         "neural_metrics": neural_metrics,
         "training_history": history,

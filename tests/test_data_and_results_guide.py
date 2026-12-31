@@ -5,14 +5,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_dashboard_includes_full_data_and_results_guide():
-    app_source = (ROOT / "app.py").read_text(encoding="utf-8")
+    ui_source = (ROOT / "src" / "medprogress" / "ui.py").read_text(encoding="utf-8")
     guide_path = ROOT / "DATA_AND_RESULTS_GUIDE.md"
 
     assert guide_path.is_file()
-    assert "DATA_AND_RESULTS_GUIDE.md" in app_source
-    assert "Full guide: data fields, processing, models, and result meanings" in app_source
-    assert "synthetic_preview_rows" in app_source
-    assert "make_synthetic_cohort(n_patients=30, seed=42, scenario=scenario)" in app_source
+    assert "DATA_AND_RESULTS_GUIDE.md" in ui_source
+    assert "Full guide: data fields, processing, models, and result meanings" in ui_source
+    assert "synthetic_preview_rows" in ui_source
+    assert "make_synthetic_cohort(n_patients=30, seed=42, scenario=scenario)" in ui_source
 
 
 def test_data_guide_documents_model_inputs_and_upload_fields():
@@ -38,7 +38,7 @@ def test_data_guide_documents_model_inputs_and_upload_fields():
     ):
         assert field in guide
 
-    assert "22 numerical model features" in guide
+    assert "26 numerical model features" in guide
     assert "pre-computed numerical imaging-related features" in guide
     assert "raw wearable sensor streams" in guide
 

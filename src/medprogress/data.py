@@ -21,7 +21,23 @@ CLINICAL_COLS = [
     "lab_b",
     "current_stage_scaled",
     "visit_gap_scaled",
+    "next_interval_scaled",
+    "prior_visit_count_scaled",
+    "stage_velocity",
+    "prior_stage_mean_scaled",
 ]
+DERIVED_EXAMPLE_COLS = {
+    "next_interval_scaled",
+    "prior_visit_count_scaled",
+    "stage_velocity",
+    "prior_stage_mean_scaled",
+}
+COHORT_FEATURE_COLS = [col for col in (
+    [f"img_{i}" for i in range(8)]
+    + [f"wear_{i}" for i in range(6)]
+    + CLINICAL_COLS
+    + ["image_missing", "wearable_missing"]
+) if col not in DERIVED_EXAMPLE_COLS]
 MISSING_COLS = ["image_missing", "wearable_missing"]
 FEATURE_COLS = IMAGE_COLS + WEARABLE_COLS + CLINICAL_COLS + MISSING_COLS
 MODALITY_FEATURES = {
@@ -119,19 +135,23 @@ def make_synthetic_cohort(
                 gap_months = float(rng.choice([3, 6, 9, 12]))
                 month += gap_months
                 if scenario == "no_signal":
-                    up_probability = 0.10 + 0.07 * (stage >= 1)
+                    p_up_6m = 0.10 + 0.07 * (stage >= 1)
                 else:
                     # In the signal scenarios, the latent progression liability affects
                     # upward-transition risk. It is not included directly as a model feature.
                     log_odds = -2.0 + 0.75 * progression_trait + 0.30 * (stage >= 1)
-                    up_probability = float(1.0 / (1.0 + np.exp(-log_odds)))
+                    p_up_6m = float(1.0 / (1.0 + np.exp(-log_odds)))
 
-                # Sample mutually exclusive up / down / stable outcomes. Stage 3
-                # cannot progress upward; the downward probability does not depend
-                # on the hidden progression trait.
-                if stage == 3:
-                    up_probability = 0.0
-                down_probability = 0.035 if stage > 0 else 0.0
+                # Scale 6-month hazard to the actual irregular visit interval, and sample
+                # mutually exclusive up / down / stable outcomes. Stage 3 cannot progress
+                # upward; the downward probability does not depend on the hidden trait.
+                interval_factor = gap_months / 6.0
+                up_probability = (
+                    0.0 if stage == 3 else float(1.0 - (1.0 - p_up_6m) ** interval_factor)
+                )
+                down_probability = (
+                    float(1.0 - (1.0 - 0.035) ** interval_factor) if stage > 0 else 0.0
+                )
                 up_probability = min(up_probability, 1.0 - down_probability)
                 draw = rng.random()
                 if draw < up_probability:
@@ -193,8 +213,8 @@ def make_synthetic_cohort(
 
 
 def create_forecast_examples(cohort: pd.DataFrame) -> pd.DataFrame:
-    """Make next-observed-visit examples using current visit features only."""
-    required = {PATIENT_COL, "time_months", "current_stage", *FEATURE_COLS}
+    """Make next-observed-visit examples using current/prior visit features and target horizon."""
+    required = {PATIENT_COL, "time_months", "current_stage", *COHORT_FEATURE_COLS}
     missing = required.difference(cohort.columns)
     if missing:
         raise ValueError(f"Cohort missing required columns: {sorted(missing)}")
@@ -205,15 +225,35 @@ def create_forecast_examples(cohort: pd.DataFrame) -> pd.DataFrame:
         if visits["time_months"].duplicated().any():
             raise ValueError(f"Patient {patient_id} has duplicate visit times")
         records = visits.to_dict("records")
-        for current, future in zip(records[:-1], records[1:]):
+        for idx in range(len(records) - 1):
+            current = records[idx]
+            future = records[idx + 1]
+            next_interval_months = float(future["time_months"] - current["time_months"])
+            prior_stages = [float(records[j]["current_stage"]) for j in range(idx + 1)]
+            if idx > 0:
+                prev = records[idx - 1]
+                prev_gap_years = max(float(current["time_months"] - prev["time_months"]) / 12.0, 0.25)
+                stage_velocity = float(
+                    np.clip(
+                        (float(current["current_stage"]) - float(prev["current_stage"])) / prev_gap_years,
+                        -4.0,
+                        4.0,
+                    )
+                )
+            else:
+                stage_velocity = 0.0
             example = {
                 PATIENT_COL: patient_id,
                 "time_months": float(current["time_months"]),
-                "next_interval_months": float(future["time_months"] - current["time_months"]),
+                "next_interval_months": next_interval_months,
                 "current_stage": int(current["current_stage"]),
                 TARGET_COL: int(future["current_stage"]),
             }
-            example.update({col: current[col] for col in FEATURE_COLS})
+            example.update({col: current[col] for col in COHORT_FEATURE_COLS})
+            example["next_interval_scaled"] = float(np.clip(next_interval_months / 12.0, 0.0, 10.0))
+            example["prior_visit_count_scaled"] = float(idx / 5.0)
+            example["stage_velocity"] = stage_velocity
+            example["prior_stage_mean_scaled"] = float(np.mean(prior_stages) / 3.0)
             output.append(example)
 
     if not output:

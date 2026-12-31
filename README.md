@@ -28,9 +28,9 @@ The three repositories use different synthetic data and different experiment set
 The project contains an interactive Streamlit dashboard and a Python experiment pipeline. I organised the workflow around five methods-oriented themes:
 
 1. **Multimodal learning:** comparing imaging-related, wearable-style, and clinical/temporal feature groups individually and together.
-2. **Longitudinal progression:** using the measurements from one visit to predict the stage label at the next observed visit.
-3. **Missing-modality analysis:** examining what happens when an imaging or wearable feature group is additionally masked at evaluation time for fixed Random Forest, Logistic Regression, and neural models.
-4. **Synthetic causal-effect estimation:** comparing simple estimators when the treatment effect and data-generating assumptions are known by construction.
+2. **Longitudinal progression:** using causal visit histories, prior-stage trajectory features, and the target visit horizon (`next_interval_scaled`) to predict the stage label at the next observed visit.
+3. **Missing-modality analysis:** examining what happens when an imaging or wearable feature group is additionally masked at evaluation time under both uniform random (MCAR) and severity-dependent (MAR) dropout for fixed Random Forest, Logistic Regression, Hist Gradient Boosting, and longitudinal neural models.
+4. **Synthetic causal-effect estimation:** comparing unadjusted, adjusted-regression, and IPW estimators against a known synthetic effect, alongside covariate balance (max SMD before/after IPW) and Effective Sample Size (ESS).
 5. **Descriptive subgroup evaluation:** reporting model metrics for the available age and numeric group-code subgroups.
 
 These themes describe the software demonstrations in this repository. They are not claims that I have established a clinical method or validated a medical model.
@@ -44,10 +44,10 @@ I designed the dashboard so that a visitor can start without supplying a dataset
 | Synthetic data | Generates artificial participants with multiple visits, stage labels, feature groups, irregular visit gaps, and configurable missingness. |
 | Scenario selection | Provides a negative-control scenario, a scenario with a deliberately planted noisy progression signal, and a more difficult low-signal/high-missingness scenario. |
 | CSV input | Validates a visit-level table containing participant IDs, visit times, stage labels, and optional numerical features. |
-| Progression models | Compares Random Forest, Logistic Regression, a neural multimodal fusion model, and simpler baselines. |
+| Progression models | Compares Random Forest, Logistic Regression, Hist Gradient Boosting, a longitudinal GRU multimodal fusion model, and simpler baselines. |
 | Modality comparison | Evaluates imaging-related, wearable-style, clinical/temporal, and fused feature groups. |
-| Missing-data stress test | Applies additional inference-time modality dropout to a Random Forest trained on the original training split. |
-| Causal simulation | Compares unadjusted, adjusted-regression, and inverse-probability-weighted estimates against a known synthetic effect. |
+| Missing-data stress test | Applies additional inference-time MCAR and severity-dependent MAR modality dropout to fixed Random Forest, Logistic Regression, Hist Gradient Boosting, and longitudinal neural models. |
+| Causal simulation | Compares unadjusted, adjusted-regression, and inverse-probability-weighted estimates against a known synthetic effect, with covariate balance (SMD) and ESS diagnostics. |
 | Subgroup evaluation | Reports descriptive metrics by available age groups and numeric group codes. |
 | Exports | Provides benchmark metrics, held-out predictions, an experiment-summary JSON file, and a blank CSV template. |
 
@@ -97,7 +97,8 @@ I compare the following approaches:
 - **Majority-class baseline:** predicts the most common next-stage class in the training data.
 - **Random Forest:** fits separate models to each feature group and to the combined feature set.
 - **Logistic Regression:** provides the same feature-group comparisons using a linear classifier.
-- **Neural multimodal fusion:** uses separate small neural-network encoders for imaging-related, wearable-style, and clinical/temporal inputs, then combines their representations for four-class prediction.
+- **Hist Gradient Boosting:** provides a native missing-value-aware gradient-boosted tree baseline across the same feature groups.
+- **Longitudinal neural multimodal fusion (`LongitudinalFusionNet`):** uses modality-gated residual encoders (with `LayerNorm`), a GRU over causal patient visit sequences, a current-stage skip connection, and a combined class-weighted cross-entropy + ordinal SmoothL1 loss.
 
 I report accuracy and macro-F1. Accuracy measures the fraction of correct predictions. Macro-F1 calculates F1 for each of the four stage labels and averages the class scores equally, so performance on less common labels is not hidden by the largest class.
 
@@ -105,7 +106,7 @@ I also report exact next-stage accuracy on test windows where the stage actually
 
 ## What the current synthetic evaluation shows
 
-I re-ran the repeated-seed evaluator after the neural-model redesign using 5,000 synthetic participants per run, 10 seeds per scenario, 10 neural training epochs, and 200 patient-bootstrap replicates for each model/run comparison. The following are the mean **overall accuracy** values reported by that run:
+I re-ran the repeated-seed evaluator on the prior tabular neural-model architecture using 5,000 synthetic participants per run, 10 seeds per scenario, 10 neural training epochs, and 200 patient-bootstrap replicates for each model/run comparison (prior to adding the 26 longitudinal/horizon features, GRU sequence model, and `HistGradientBoostingClassifier`). The following are the mean **overall accuracy** values reported by that snapshot:
 
 | Scenario | Persistence | Random Forest (multimodal) | Logistic Regression (multimodal) | Neural multimodal fusion |
 |---|---:|---:|---:|---:|
@@ -215,9 +216,11 @@ I describe the implementation details and limitations in [METHODS_AND_LIMITATION
 
 | Path | Purpose |
 |---|---|
-| app.py | Streamlit dashboard and visitor instructions. |
-| src/medprogress/data.py | Synthetic data generation, CSV validation, forecast-example construction, and participant-level splitting. |
-| src/medprogress/evaluation.py | Classical models, neural fusion, metrics, missing-modality stress testing, and subgroup summaries. |
+| app.py | Thin Streamlit entrypoint that loads `src/medprogress/ui.py`. |
+| src/medprogress/ui.py | Streamlit input controls, data-source selection, and experiment runner. |
+| src/medprogress/ui_results.py | Streamlit result tabs, transition metrics, charts, and CSV/JSON exports. |
+| src/medprogress/data.py | Synthetic data generation (interval-scaled hazards), CSV validation, 26-feature causal longitudinal example construction, and participant-level splitting. |
+| src/medprogress/evaluation.py | Classical models (RF, LR, HistGradientBoosting), longitudinal GRU fusion (`LongitudinalFusionNet`), modality gating, transition metrics, MCAR/MAR stress testing, and subgroup summaries. |
 | src/medprogress/causal.py | Separate synthetic treatment-effect simulation with known ground truth. |
 | src/medprogress/experiment.py | End-to-end experiment orchestration. |
 | src/medprogress/simple_input.py | Integer-only number table for visitors who do not have a detailed CSV. |
